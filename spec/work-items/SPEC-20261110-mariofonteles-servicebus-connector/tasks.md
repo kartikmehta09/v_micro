@@ -55,9 +55,9 @@ Implementation runs: **Run 1** = Phases 1–4 (library and worker) · **Run 2** 
 
 ## Phase 7 — Polish and cross-cutting
 
-- [ ] T016 [P] [SUPPORT] [FR-014] [AC-11] Document the option, both modes, the AILZ prerequisite, app settings, Terraform usage, and producer requirements in `infra/README.md`; add variables to `.env.template`; add the connector to `README.md` features and `AGENTS.md` lists — verify: review
-- [ ] T017 [P] [SUPPORT] [FR-014] Add `contentflow-lib/samples/45-service-bus-connector/` (`README.md`, `service_bus_pipeline.yaml`, `run.py`) following `13-blob-output-sample` — verify: YAML parses; `python -m py_compile` on `run.py`
-- [ ] T018 [SUPPORT] [AC-18] Search the repository for customer- or engagement-specific names — verify: no match outside upstream content
+- [x] T016 [P] [SUPPORT] [FR-014] [AC-11] Document the option, both modes, the AILZ prerequisite, app settings, Terraform usage, and producer requirements in `infra/README.md`; add variables to `.env.template`; add the connector to `README.md` features and `AGENTS.md` lists — verify: review — also added `infra/terraform/modules/service-bus/README.md`
+- [x] T017 [P] [SUPPORT] [FR-014] Add `contentflow-lib/samples/45-service-bus-connector/` (`README.md`, `service_bus_pipeline.yaml`, `run.py`) following `13-blob-output-sample` — verify: YAML parses; `python -m py_compile` on `run.py` — files named `service_bus_config.yaml` and `service_bus_example.py` (conventions of `09-blob-input` and `44-conditional-routing`); YAML checked against catalog settings; pipeline builds offline
+- [x] T018 [SUPPORT] [AC-18] Search the repository for customer- or engagement-specific names — verify: no match outside upstream content — `git grep` for names and GUIDs: no matches
 - [ ] T019 [SUPPORT] Run the validation plan and fill the AC evidence table in `plan.md` — verify: all commands pass
 
 ## Dependencies

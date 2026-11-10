@@ -492,6 +492,119 @@ az acr import --name $ACR_NAME \
 
 ---
 
+## Optional: Azure Service Bus connector
+
+ContentFlow can deploy an Azure Service Bus namespace so that external systems trigger pipelines with queue messages (`azure_service_bus_input`) and receive results as messages (`azure_service_bus_output`). The component is optional and works in both deployment modes. When it is disabled, nothing is deployed and no setting or output value is added.
+
+### What is deployed
+
+When enabled, the deployment creates:
+
+- A Service Bus namespace named `sb-<token>` (`<token>` is the same unique resource token used by the other resources), created with an Azure Verified Module. Local (shared key) authentication is disabled and the minimum TLS version is 1.2; access is Microsoft Entra ID only.
+- Two queues, `contentflow-input` and `contentflow-output` (names are configurable), with a 1-minute message lock, a maximum delivery count of 10, and dead-lettering on message expiration.
+- Role assignments on the namespace: **Azure Service Bus Data Sender** and **Azure Service Bus Data Receiver** for the ContentFlow managed identity, and the same two roles for the principal that runs the deployment (when known), so you can send and receive test messages.
+- In `ailz-integrated` mode: a private endpoint `sb-<token>-pe` in the AI Landing Zone private endpoint subnet, registered in the existing `privatelink.servicebus.windows.net` private DNS zone.
+- Container Apps environment variables on the API and the worker (see [Pipeline settings](#pipeline-settings-and-outputs)).
+
+### Enable or disable it
+
+`enableServiceBus` has no default, so `azd up` asks whether to deploy the connector resources when the azd environment does not set it. To skip the prompt, set the value beforehand:
+
+```bash
+azd env set ENABLE_SERVICE_BUS true    # deploy the Service Bus connector resources
+azd env set ENABLE_SERVICE_BUS false   # leave the deployment unchanged
+azd up
+```
+
+Optional variables:
+
+| azd variable | Bicep parameter | Default | Purpose |
+|---|---|---|---|
+| `ENABLE_SERVICE_BUS` | `enableServiceBus` | none (azd prompts) | Deploy the Service Bus connector resources |
+| `SERVICE_BUS_SKU` | `serviceBusSkuName` | empty (see table below) | `Standard` or `Premium`; leave empty for the mode default |
+| `SERVICE_BUS_INPUT_QUEUE_NAME` | `serviceBusInputQueueName` | `contentflow-input` | Queue that input pipelines read from |
+| `SERVICE_BUS_OUTPUT_QUEUE_NAME` | `serviceBusOutputQueueName` | `contentflow-output` | Queue that output executors publish to |
+| `EXISTING_SERVICE_BUS_PRIVATE_DNS_ZONE_ID` | `existingServiceBusPrivateDnsZoneId` | empty | Resource ID of `privatelink.servicebus.windows.net` (`ailz-integrated` mode only) |
+
+### Behavior by deployment mode
+
+| | Basic mode | AILZ-integrated mode |
+|---|---|---|
+| **SKU** | Standard (default) | Premium (private endpoints require Premium) |
+| **Network** | Public endpoint | Public network access disabled; private endpoint in the landing zone private endpoint subnet |
+| **DNS** | Public DNS | Existing `privatelink.servicebus.windows.net` private DNS zone (not created by ContentFlow) |
+| **Authentication** | Microsoft Entra ID only | Microsoft Entra ID only |
+| **Prerequisite** | None | `EXISTING_SERVICE_BUS_PRIVATE_DNS_ZONE_ID` |
+
+Premium has a higher fixed cost than Standard; review the [Service Bus pricing](https://azure.microsoft.com/pricing/details/service-bus/) before enabling it in AILZ mode.
+
+### AILZ prerequisite: the private DNS zone
+
+In `ailz-integrated` mode the landing zone owns the DNS zones. The `privatelink.servicebus.windows.net` zone must exist and be linked to the landing zone virtual network. The helper script discovers it together with the other zones:
+
+```bash
+cd infra/scripts
+./get-ailz-resources.sh --auto-set   # sets EXISTING_SERVICE_BUS_PRIVATE_DNS_ZONE_ID in the azd environment
+```
+
+Without `--auto-set`, the zone ID is written to `ailz-resources.env`; set it manually if needed:
+
+```bash
+azd env set EXISTING_SERVICE_BUS_PRIVATE_DNS_ZONE_ID "<resource ID of privatelink.servicebus.windows.net>"
+```
+
+### Fail-fast checks
+
+The checks run only when `ENABLE_SERVICE_BUS` is `true`, and they stop the deployment before any resource is created:
+
+| Condition | Message (start) |
+|---|---|
+| `ailz-integrated` mode and no zone ID | `EXISTING_SERVICE_BUS_PRIVATE_DNS_ZONE_ID is required when the Service Bus connector is enabled in ailz-integrated mode. Run infra/scripts/get-ailz-resources.sh --auto-set ...` |
+| `ailz-integrated` mode and `SERVICE_BUS_SKU` set to `Standard` | `Service Bus SKU must be Premium in ailz-integrated mode (private endpoints require Premium). Set SERVICE_BUS_SKU to Premium or leave it empty.` |
+
+### Pipeline settings and outputs
+
+When enabled, these environment variables are set on the API and worker Container Apps. Pipelines reference them with `${ENV_VAR}` substitution:
+
+| Variable | Value |
+|---|---|
+| `SERVICE_BUS_FULLY_QUALIFIED_NAMESPACE` | `<namespace>.servicebus.windows.net` |
+| `SERVICE_BUS_INPUT_QUEUE_NAME` | Input queue name |
+| `SERVICE_BUS_OUTPUT_QUEUE_NAME` | Output queue name |
+
+```yaml
+executors:
+  - id: receive
+    type: azure_service_bus_input
+    settings:
+      fully_qualified_namespace: "${SERVICE_BUS_FULLY_QUALIFIED_NAMESPACE}"
+      queue_name: "${SERVICE_BUS_INPUT_QUEUE_NAME}"
+  - id: publish
+    type: azure_service_bus_output
+    settings:
+      fully_qualified_namespace: "${SERVICE_BUS_FULLY_QUALIFIED_NAMESPACE}"
+      entity_name: "${SERVICE_BUS_OUTPUT_QUEUE_NAME}"
+```
+
+The azd outputs `SERVICE_BUS_ENABLED`, `SERVICE_BUS_NAMESPACE_NAME`, `SERVICE_BUS_FULLY_QUALIFIED_NAMESPACE`, `SERVICE_BUS_INPUT_QUEUE_NAME`, and `SERVICE_BUS_OUTPUT_QUEUE_NAME` are written to the azd environment (empty strings when disabled). No secret or connection string is output. A working pipeline example is in `contentflow-lib/samples/45-service-bus-connector/`.
+
+### Message producers and consumers
+
+- Producers need network access to the namespace (private connectivity in AILZ mode) and the **Azure Service Bus Data Sender** role on the namespace or the input queue. Shared key authentication is disabled.
+- A message body is JSON (or text). To pass a large payload, send a reference to a blob in the ContentFlow storage account and set `blob_reference_field` on the input executor.
+- Messages that cannot be mapped are dead-lettered with reason `InvalidMessage`; messages whose hand-off fails are redelivered and moved to the dead-letter queue after 10 delivery attempts. Monitor the dead-letter queues.
+- Consumers of the output queue need the **Azure Service Bus Data Receiver** role.
+
+### Disable it later
+
+Set `ENABLE_SERVICE_BUS` to `false` and run `azd up` (or `azd provision`). The environment variables are removed from the API and worker. Provisioning is incremental, so an existing namespace is not deleted; remove it manually when you no longer need it.
+
+### Terraform
+
+The azd deployment stays on Bicep. For platform teams that manage infrastructure with Terraform, `infra/terraform/modules/service-bus` is a standalone module that creates the same namespace, queues, role assignments, and private endpoint behavior for both modes, and exposes `app_environment_variables` to wire into Container Apps. See its [README](terraform/modules/service-bus/README.md).
+
+---
+
 ## Structure
 
 ```
@@ -508,9 +621,12 @@ infra/
 │       ├── container-registry.bicep
 │       ├── cosmos-db.bicep
 │       ├── log-analytics-ws.bicep
+│       ├── service-bus.bicep      # Optional Service Bus connector
 │       ├── storage.bicep
 │       ├── user-assigned-identity.bicep
 │       └── ai-foundry.bicep
+├── terraform/                 # Standalone Terraform modules (azd deploys with Bicep)
+│   └── modules/service-bus/
 └── scripts/                   # Deployment automation scripts
     ├── pre-provision.sh       # Pre-provisioning checks
     ├── post-provision.sh      # Post-provisioning setup
@@ -549,6 +665,7 @@ Each module is a reusable component:
 - **container-registry.bicep**: Azure Container Registry
 - **cosmos-db.bicep**: Cosmos DB account with containers
 - **log-analytics-ws.bicep**: Log Analytics Workspace
+- **service-bus.bicep**: Optional Service Bus namespace, queues, roles, and private endpoint (see [Optional: Azure Service Bus connector](#optional-azure-service-bus-connector))
 - **storage.bicep**: Storage Account with blob container and queue
 - **user-assigned-identity.bicep**: Managed Identity
 - **ai-foundry.bicep**: AI Foundry Hub and Project
@@ -709,6 +826,7 @@ The infrastructure sets these key outputs:
 - `API_ENDPOINT` - API service URL
 - `WORKER_ENDPOINT` - Worker service URL
 - `WEB_ENDPOINT` - Web application URL
+- `SERVICE_BUS_ENABLED`, `SERVICE_BUS_NAMESPACE_NAME`, `SERVICE_BUS_FULLY_QUALIFIED_NAMESPACE`, `SERVICE_BUS_INPUT_QUEUE_NAME`, `SERVICE_BUS_OUTPUT_QUEUE_NAME` - Optional Service Bus connector (empty when disabled)
 
 ## Best Practices
 
