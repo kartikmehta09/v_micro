@@ -43,13 +43,13 @@ Implementation runs: **Run 1** = Phases 1–4 (library and worker) · **Run 2** 
 
 ## Phase 5 — Scenario 3: Optional deployment (P1)
 
-- [ ] T012 [US3] [FR-010] [FR-011] Create `infra/bicep/modules/service-bus.bicep` with AVM `service-bus/namespace:0.17.1` — verify: `az bicep build --file infra/bicep/modules/service-bus.bicep --stdout > $null`
-- [ ] T013 [US3] [FR-009] [FR-010] [FR-011] [AC-11] [AC-12] [AC-13] [AC-14] Add parameters, SKU and fail-fast logic, conditional modules, DNS zone group, app environment variables, and outputs to `infra/bicep/main.bicep`; map parameters in `infra/bicep/main.parameters.json` — verify: `az bicep build --file infra/bicep/main.bicep --stdout > $null` and `az bicep lint --file infra/bicep/main.bicep` (no new errors)
-- [ ] T014 [P] [US3] [FR-012] [AC-15] Discover `privatelink.servicebus.windows.net` in `infra/scripts/get-ailz-resources.sh` — verify: `bash -n infra/scripts/get-ailz-resources.sh`
+- [x] T012 [US3] [FR-010] [FR-011] Create `infra/bicep/modules/service-bus.bicep` with AVM `service-bus/namespace:0.17.1` — verify: `az bicep build --file infra/bicep/modules/service-bus.bicep --stdout > $null`
+- [x] T013 [US3] [FR-009] [FR-010] [FR-011] [AC-11] [AC-12] [AC-13] [AC-14] Add parameters, SKU and fail-fast logic, conditional modules, DNS zone group, app environment variables, and outputs to `infra/bicep/main.bicep`; map parameters in `infra/bicep/main.parameters.json` — verify: `az bicep build --file infra/bicep/main.bicep --stdout > $null` and `az bicep lint --file infra/bicep/main.bicep` (no new errors)
+- [x] T014 [P] [US3] [FR-012] [AC-15] Discover `privatelink.servicebus.windows.net` in `infra/scripts/get-ailz-resources.sh` — verify: `bash -n infra/scripts/get-ailz-resources.sh`
 
 ## Phase 6 — Scenario 4: Terraform parity (P2)
 
-- [ ] T015 [US4] [FR-013] [AC-16] Create `infra/terraform/modules/service-bus/{versions,variables,main,outputs}.tf` — verify: `terraform -chdir=infra/terraform/modules/service-bus fmt -check`, `init -backend=false`, `validate`
+- [x] T015 [US4] [FR-013] [AC-16] Create `infra/terraform/modules/service-bus/{versions,variables,main,outputs}.tf` — verify: `terraform -chdir=infra/terraform/modules/service-bus fmt -check`, `init -backend=false`, `validate` — no explicit `zone_redundant` (argument not supported by azurerm 4.81; Bicep sets it for Premium)
 
 **Checkpoint:** infrastructure validates (end of Run 2).
 
