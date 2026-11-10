@@ -9,14 +9,14 @@ Implementation runs: **Run 1** = Phases 1–4 (library and worker) · **Run 2** 
 
 ## Phase 1 — Setup
 
-- [ ] T001 [SUPPORT] [FR-001] Add `azure-servicebus>=7.15.0` to `contentflow-lib/pyproject.toml` dependencies and `contentflow-lib/requirements.txt`; refresh `contentflow-lib/uv.lock` with `uv lock` — verify: `uv run --project contentflow-lib python -c "import azure.servicebus.aio"` exits 0
+- [x] T001 [SUPPORT] [FR-001] Add `azure-servicebus>=7.15.0` to `contentflow-lib/pyproject.toml` dependencies and `contentflow-lib/requirements.txt`; refresh `contentflow-lib/uv.lock` with `uv lock` — verify: `uv run --project contentflow-lib python -c "import azure.servicebus.aio"` exits 0 — uv.lock refresh pending: PyPI unreachable from this network
 
 ## Phase 2 — Foundational (blocks every scenario)
 
-- [ ] T002 [FR-006] Add async no-op hooks `acknowledge_batch(batch, succeeded, error=None)` and `end_crawl()` to `InputExecutor` in `contentflow-lib/contentflow/executors/input_executor.py` — verify: T004 hook test passes
-- [ ] T003 [FR-001] Implement `AzureServiceBusConnector` in `contentflow-lib/contentflow/connectors/azure_service_bus_connector.py` and export it from `connectors/__init__.py` — verify: T004 passes
-- [ ] T004 [P] [AC-10] [AC-17] Write `test_ac10_namespace_normalization_and_env_substitution`, `test_ac10_credential_validation`, `test_ac17_input_executor_hooks_are_noop` in `contentflow-lib/tests/test_azure_service_bus_connector.py` — verify: fail before T002/T003, pass after
-- [ ] T005 [FR-008] Add `azure_service_bus_input` and `azure_service_bus_output` entries to `contentflow-lib/executor_catalog.yaml` and add `test_ac10_catalog_entries_load` to `test_azure_service_bus_connector.py` — verify: test passes after T008 and T011 exist
+- [x] T002 [FR-006] Add async no-op hooks `acknowledge_batch(batch, succeeded, error=None)` and `end_crawl()` to `InputExecutor` in `contentflow-lib/contentflow/executors/input_executor.py` — verify: T004 hook test passes
+- [x] T003 [FR-001] Implement `AzureServiceBusConnector` in `contentflow-lib/contentflow/connectors/azure_service_bus_connector.py` and export it from `connectors/__init__.py` — verify: T004 passes
+- [x] T004 [P] [AC-10] [AC-17] Write `test_ac10_namespace_normalization_and_env_substitution`, `test_ac10_credential_validation`, `test_ac17_input_executor_hooks_are_noop` in `contentflow-lib/tests/test_azure_service_bus_connector.py` — verify: fail before T002/T003, pass after
+- [x] T005 [FR-008] Add `azure_service_bus_input` and `azure_service_bus_output` entries to `contentflow-lib/executor_catalog.yaml` and add `test_ac10_catalog_entries_load` to `test_azure_service_bus_connector.py` — verify: test passes after T008 and T011 exist
 
 **Checkpoint:** connector and hooks tested.
 
@@ -24,20 +24,20 @@ Implementation runs: **Run 1** = Phases 1–4 (library and worker) · **Run 2** 
 
 ### Tests first
 
-- [ ] T006 [P] [US1] [AC-01] [AC-02] [AC-03] [AC-04] [AC-05] [AC-06] [AC-07] Write the input tests listed in plan section 5 in `contentflow-lib/tests/test_azure_service_bus_input.py` (mock receiver and messages) — verify: fail before T007
+- [x] T006 [P] [US1] [AC-01] [AC-02] [AC-03] [AC-04] [AC-05] [AC-06] [AC-07] Write the input tests listed in plan section 5 in `contentflow-lib/tests/test_azure_service_bus_input.py` (mock receiver and messages) — verify: fail before T007
 
 ### Implementation
 
-- [ ] T007 [US1] [FR-002] [FR-003] [FR-004] [FR-005] Implement `AzureServiceBusInputExecutor` in `contentflow-lib/contentflow/executors/azure_service_bus_input.py` and export it from `executors/__init__.py` — verify: T006 passes
-- [ ] T008 [US1] [FR-006] Call `acknowledge_batch` after each `_create_processing_task` outcome and `end_crawl` in a `finally` in `contentflow-worker/app/worker/source_worker.py` — verify: `python -m py_compile contentflow-worker/app/worker/source_worker.py`; review that other input executors are unaffected
+- [x] T007 [US1] [FR-002] [FR-003] [FR-004] [FR-005] Implement `AzureServiceBusInputExecutor` in `contentflow-lib/contentflow/executors/azure_service_bus_input.py` and export it from `executors/__init__.py` — verify: T006 passes
+- [x] T008 [US1] [FR-006] Call `acknowledge_batch` after each `_create_processing_task` outcome and `end_crawl` in a `finally` in `contentflow-worker/app/worker/source_worker.py` — verify: `python -m py_compile contentflow-worker/app/worker/source_worker.py`; review that other input executors are unaffected
 
 **Checkpoint:** scenario 1 tests pass.
 
 ## Phase 4 — Scenario 2: Publish pipeline results (P1)
 
-- [ ] T009 [P] [US2] [AC-08] [AC-09] Write the output tests listed in plan section 5 in `contentflow-lib/tests/test_azure_service_bus_output_executor.py` — verify: fail before T010
-- [ ] T010 [US2] [FR-007] Implement `AzureServiceBusOutputExecutor` in `contentflow-lib/contentflow/executors/azure_service_bus_output_executor.py` and export it from `executors/__init__.py` — verify: T009 passes
-- [ ] T011 [SUPPORT] [SC-004] Run the full library suite — verify: `uv run --project contentflow-lib --extra dev pytest contentflow-lib/tests -q` all pass
+- [x] T009 [P] [US2] [AC-08] [AC-09] Write the output tests listed in plan section 5 in `contentflow-lib/tests/test_azure_service_bus_output_executor.py` — verify: fail before T010
+- [x] T010 [US2] [FR-007] Implement `AzureServiceBusOutputExecutor` in `contentflow-lib/contentflow/executors/azure_service_bus_output_executor.py` and export it from `executors/__init__.py` — verify: T009 passes
+- [x] T011 [SUPPORT] [SC-004] Run the full library suite — verify: `uv run --project contentflow-lib --extra dev pytest contentflow-lib/tests -q` all pass
 
 **Checkpoint:** library and worker complete (end of Run 1).
 
@@ -100,3 +100,4 @@ Implementation runs: **Run 1** = Phases 1–4 (library and worker) · **Run 2** 
 
 | Task | Reason | Date |
 |---|---|---|
+| T001a | Refresh contentflow-lib/uv.lock with `uv lock` when PyPI is reachable | 2026-11-10 |

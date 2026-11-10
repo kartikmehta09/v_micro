@@ -197,6 +197,17 @@ None.
 
 | AC | Test | Command | Result |
 |---|---|---|---|
+| AC-01 | `test_ac01_crawl_maps_message_to_content`, `test_ac01_acknowledge_success_completes_messages`; worker: `InputSourceWorker._process_pipeline` calls `_acknowledge_batch` (`acknowledge_batch(batch, True)`) in `contentflow-worker/app/worker/source_worker.py` | `cd contentflow-lib; $env:PYTHONPATH='.'; .\.venv\Scripts\python -m pytest tests/test_azure_service_bus_connector.py tests/test_azure_service_bus_input.py tests/test_azure_service_bus_output_executor.py -q`; `python -m py_compile contentflow-worker/app/worker/source_worker.py` | passed (19 passed); py_compile exit 0 |
+| AC-02 | `test_ac02_acknowledge_failure_abandons_messages`, `test_ac02_end_crawl_abandons_pending_messages`; worker: `_process_pipeline` (`acknowledge_batch(batch, False, str(e))` on task-creation failure; `_end_crawl` in `finally`) in `source_worker.py` | same as AC-01 | passed (19 passed); py_compile exit 0 |
+| AC-03 | `test_ac03_invalid_json_is_dead_lettered`, `test_ac03_disallowed_blob_account_is_dead_lettered` | same as AC-01 | passed (19 passed) |
+| AC-04 | `test_ac04_blob_reference_url_maps_identifier`, `test_ac04_blob_reference_object_maps_identifier` | same as AC-01 | passed (19 passed) |
+| AC-05 | `test_ac05_topic_subscription_receiver` | same as AC-01 | passed (19 passed) |
+| AC-06 | `test_ac06_empty_source_yields_nothing` | same as AC-01 | passed (19 passed) |
+| AC-07 | `test_ac07_process_input_peeks_without_settling` | same as AC-01 | passed (19 passed) |
+| AC-08 | `test_ac08_json_message`, `test_ac08_cloudevents_message`, `test_ac08_message_properties_and_summary` | same as AC-01 | passed (19 passed) |
+| AC-09 | `test_ac09_send_error_recorded_and_raised` | same as AC-01 | passed (19 passed) |
+| AC-10 | `test_ac10_namespace_normalization_and_env_substitution`, `test_ac10_credential_validation`, `test_ac10_catalog_entries_load` | same as AC-01 | passed (19 passed) |
+| AC-17 | `test_ac17_input_executor_hooks_are_noop`; full library suite | same as AC-01; `cd contentflow-lib; $env:PYTHONPATH='.'; .\.venv\Scripts\python -m pytest tests -q` | passed (19 passed); full suite 48 passed, 1 failed: `test_csv_extractor.py::test_tsv_delimiter`, pre-existing (also fails on baseline commit 330a383, unrelated) |
 
 ## 14. Completion notes
 
