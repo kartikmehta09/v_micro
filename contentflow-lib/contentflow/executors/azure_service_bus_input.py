@@ -2,6 +2,7 @@
 
 import json
 import logging
+import re
 from datetime import datetime
 from typing import Any, AsyncGenerator, Dict, List, Optional, Tuple, Union
 from urllib.parse import unquote, urlparse
@@ -16,7 +17,9 @@ from ..utils import make_safe_json
 logger = logging.getLogger("contentflow.executors.azure_service_bus_input")
 
 _SOURCE_TYPE = "azure_service_bus"
+_BLOB_SOURCE_TYPE = "azure_blob"
 _INVALID_MESSAGE_REASON = "InvalidMessage"
+_BLOB_HOST_PATTERN = re.compile(r"^([a-z0-9]{3,24})\.blob\.([a-z0-9][a-z0-9.-]*)$", re.IGNORECASE)
 
 
 class AzureServiceBusInputExecutor(InputExecutor):
@@ -46,8 +49,10 @@ class AzureServiceBusInputExecutor(InputExecutor):
         - require_json_body (bool): Dead-letter messages whose body is not valid JSON. Default: False
         - body_field (str): Content data field that holds the body. Default: "body"
         - blob_reference_field (str): Dot path in the JSON body of a blob URL or
-          {container, path[, account]} object mapped to the content identifier. Default: None
-        - allowed_blob_storage_account (str): Reject blob references to other accounts. Default: None
+          {container, path[, account]} object mapped to the content identifier
+          (source_type "azure_blob", source_name = storage account). Default: None
+        - allowed_blob_storage_account (str): Storage account blob references must name.
+          Required when blob_reference_field is set. Default: None
         - dead_letter_invalid_messages (bool): Dead-letter unmappable messages (else abandon). Default: True
 
     Output (crawl):
@@ -95,6 +100,10 @@ class AzureServiceBusInputExecutor(InputExecutor):
         self.blob_reference_field = self.get_setting("blob_reference_field", default=None)
         self.allowed_blob_storage_account = self.get_setting("allowed_blob_storage_account", default=None)
         self.dead_letter_invalid_messages = bool(self.get_setting("dead_letter_invalid_messages", default=True))
+        if self.blob_reference_field and not self.allowed_blob_storage_account:
+            raise ValueError(
+                f"{self.id}: allowed_blob_storage_account is required when blob_reference_field is set"
+            )
 
         # Connector (validates namespace and credential settings)
         connector_settings: Dict[str, Any] = {
@@ -168,7 +177,10 @@ class AzureServiceBusInputExecutor(InputExecutor):
                 received += len(messages)
                 batch: List[Content] = []
                 for message in messages:
-                    content, problem = self._map_message(message)
+                    try:
+                        content, problem = self._map_message(message)
+                    except Exception as e:
+                        content, problem = None, f"Message mapping failed: {type(e).__name__}"
                     if content is None:
                         await self._reject_message(message, problem)
                         continue
@@ -233,8 +245,16 @@ class AzureServiceBusInputExecutor(InputExecutor):
         except Exception as e:
             # The lock may have expired; Service Bus redelivers the message
             logger.warning(
-                f"{self.id}: could not {'complete' if complete else 'abandon'} message: {type(e).__name__}"
+                f"{self.id}: could not {'complete' if complete else 'abandon'} message "
+                f"{self._message_ref(message)}: {type(e).__name__}"
             )
+
+    @staticmethod
+    def _message_ref(message: Any) -> str:
+        return (
+            f"message_id={getattr(message, 'message_id', None)} "
+            f"sequence_number={getattr(message, 'sequence_number', None)}"
+        )
 
     async def _reject_message(self, message: Any, problem: Optional[str]) -> None:
         """Dead-letter (or abandon) a message that cannot be mapped to content."""
@@ -249,10 +269,14 @@ class AzureServiceBusInputExecutor(InputExecutor):
             else:
                 await self._receiver.abandon_message(message)
         except Exception as e:
-            logger.warning(f"{self.id}: could not settle invalid message: {type(e).__name__}")
+            logger.warning(
+                f"{self.id}: could not settle invalid message {self._message_ref(message)}: {type(e).__name__}"
+            )
             return
 
-        logger.warning(f"{self.id}: invalid message from '{self._source_name}': {description}")
+        logger.warning(
+            f"{self.id}: invalid message {self._message_ref(message)} from '{self._source_name}': {description}"
+        )
 
     async def process_input(
         self,
@@ -339,10 +363,13 @@ class AzureServiceBusInputExecutor(InputExecutor):
             "delivery_count": getattr(message, "delivery_count", None),
             "application_properties": self._application_properties(message),
             "entity": self._entity,
+            "source": self._source_name,
         }
 
         if blob_reference is not None:
             metadata["blob_reference"] = blob_reference
+            identifier.source_type = _BLOB_SOURCE_TYPE
+            identifier.source_name = blob_reference["account"]
             identifier.container = blob_reference["container"]
             identifier.path = blob_reference["path"]
             identifier.filename = blob_reference["path"].rsplit("/", 1)[-1]
@@ -422,10 +449,10 @@ class AzureServiceBusInputExecutor(InputExecutor):
 
         if isinstance(value, str):
             parsed = urlparse(value.strip())
-            host = parsed.hostname or ""
-            if parsed.scheme not in ("http", "https") or ".blob." not in host:
+            host_match = _BLOB_HOST_PATTERN.match(parsed.hostname or "")
+            if parsed.scheme not in ("http", "https") or host_match is None:
                 return None, "Blob reference URL is not a blob storage URL"
-            account = host.split(".", 1)[0]
+            account = host_match.group(1)
             parts = unquote(parsed.path).lstrip("/").split("/", 1)
             container = parts[0] if parts else None
             path = parts[1] if len(parts) > 1 else None
@@ -439,12 +466,12 @@ class AzureServiceBusInputExecutor(InputExecutor):
         if not container or not path or not isinstance(container, str) or not isinstance(path, str) or "/" in container:
             return None, "Blob reference must include a container and a blob path"
 
-        if account and self.allowed_blob_storage_account:
-            if str(account).lower() != str(self.allowed_blob_storage_account).lower():
-                return None, "Blob reference storage account is not allowed"
+        allowed = str(self.allowed_blob_storage_account).strip().lower()
+        if account and str(account).strip().lower() != allowed:
+            return None, "Blob reference storage account is not allowed"
 
         return {
-            "account": str(account) if account else self.allowed_blob_storage_account,
+            "account": allowed,
             "container": container,
             "path": path,
         }, None

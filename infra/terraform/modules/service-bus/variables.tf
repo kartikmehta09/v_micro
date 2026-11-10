@@ -71,9 +71,16 @@ variable "lock_duration" {
 }
 
 variable "data_role_principal_ids" {
-  description = "Principal IDs of managed identities or service principals granted Azure Service Bus Data Sender and Data Receiver"
+  description = "Principal IDs of managed identities or service principals granted Azure Service Bus Data Sender and Data Receiver. Assignment keys are list positions: reordering the list recreates the assignments."
   type        = list(string)
   default     = []
+}
+
+variable "deployer_principal_id" {
+  description = "Object ID of the user or service principal running the deployment, granted Azure Service Bus Data Sender and Data Receiver for smoke tests. Must be known at plan time."
+  type        = string
+  default     = null
+  nullable    = true
 }
 
 variable "private_endpoint_subnet_id" {

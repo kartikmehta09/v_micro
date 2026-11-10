@@ -88,6 +88,7 @@ module serviceBusNamespace 'br/public:avm/res/service-bus/namespace:0.17.1' = {
     authorizationRules: []
     publicNetworkAccess: enablePrivateEndpoint ? 'Disabled' : 'Enabled'
     networkRuleSets: enablePrivateEndpoint ? {
+      defaultAction: 'Deny'
       publicNetworkAccess: 'Disabled'
       trustedServiceAccessEnabled: true
     } : null

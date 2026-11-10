@@ -494,7 +494,7 @@ az acr import --name $ACR_NAME \
 
 ## Optional: Azure Service Bus connector
 
-ContentFlow can deploy an Azure Service Bus namespace so that external systems trigger pipelines with queue messages (`azure_service_bus_input`) and receive results as messages (`azure_service_bus_output`). The component is optional and works in both deployment modes. When it is disabled, nothing is deployed and no setting or output value is added.
+ContentFlow can deploy an Azure Service Bus namespace so that external systems trigger pipelines with queue messages (`azure_service_bus_input`) and receive results as messages (`azure_service_bus_output`). The component is optional and works in both deployment modes. When it is disabled, nothing is deployed, no app setting is added, and the Service Bus outputs are empty (`SERVICE_BUS_ENABLED=false`).
 
 ### What is deployed
 
@@ -516,15 +516,23 @@ azd env set ENABLE_SERVICE_BUS false   # leave the deployment unchanged
 azd up
 ```
 
-Optional variables:
+#### Existing environments and CI
+
+Environments created before this option existed, and non-interactive runs such as `azd provision --no-prompt` or CI pipelines, cannot answer the prompt. Set `ENABLE_SERVICE_BUS` in those environments before provisioning; `azd env set ENABLE_SERVICE_BUS false` keeps the deployment unchanged. An answer given at the prompt is stored by azd in the environment configuration, not in the environment's `.env` file, so scripts that read `.env` do not see it.
+
+#### Optional variables
+
+These are azd inputs:
 
 | azd variable | Bicep parameter | Default | Purpose |
 |---|---|---|---|
 | `ENABLE_SERVICE_BUS` | `enableServiceBus` | none (azd prompts) | Deploy the Service Bus connector resources |
 | `SERVICE_BUS_SKU` | `serviceBusSkuName` | empty (see table below) | `Standard` or `Premium`; leave empty for the mode default |
-| `SERVICE_BUS_INPUT_QUEUE_NAME` | `serviceBusInputQueueName` | `contentflow-input` | Queue that input pipelines read from |
-| `SERVICE_BUS_OUTPUT_QUEUE_NAME` | `serviceBusOutputQueueName` | `contentflow-output` | Queue that output executors publish to |
+| `SERVICE_BUS_INPUT_QUEUE` | `serviceBusInputQueueName` | `contentflow-input` | Name of the queue that input pipelines read from |
+| `SERVICE_BUS_OUTPUT_QUEUE` | `serviceBusOutputQueueName` | `contentflow-output` | Name of the queue that output executors publish to |
 | `EXISTING_SERVICE_BUS_PRIVATE_DNS_ZONE_ID` | `existingServiceBusPrivateDnsZoneId` | empty | Resource ID of `privatelink.servicebus.windows.net` (`ailz-integrated` mode only) |
+
+The azd outputs `SERVICE_BUS_INPUT_QUEUE_NAME` and `SERVICE_BUS_OUTPUT_QUEUE_NAME` are the effective queue names after deployment. They use different names from the inputs on purpose, so a provisioning run never overwrites the values you set.
 
 ### Behavior by deployment mode
 
@@ -579,6 +587,8 @@ executors:
     settings:
       fully_qualified_namespace: "${SERVICE_BUS_FULLY_QUALIFIED_NAMESPACE}"
       queue_name: "${SERVICE_BUS_INPUT_QUEUE_NAME}"
+      batch_size: 1
+      polling_interval_seconds: 30
   - id: publish
     type: azure_service_bus_output
     settings:
@@ -591,13 +601,21 @@ The azd outputs `SERVICE_BUS_ENABLED`, `SERVICE_BUS_NAMESPACE_NAME`, `SERVICE_BU
 ### Message producers and consumers
 
 - Producers need network access to the namespace (private connectivity in AILZ mode) and the **Azure Service Bus Data Sender** role on the namespace or the input queue. Shared key authentication is disabled.
-- A message body is JSON (or text). To pass a large payload, send a reference to a blob in the ContentFlow storage account and set `blob_reference_field` on the input executor.
-- Messages that cannot be mapped are dead-lettered with reason `InvalidMessage`; messages whose hand-off fails are redelivered and moved to the dead-letter queue after 10 delivery attempts. Monitor the dead-letter queues.
+- A message body is JSON (or text). To pass a large payload (claim check), send a reference to a blob and set `blob_reference_field` on the input executor. `allowed_blob_storage_account` is then required: a reference to any other account is rejected. The executor maps the reference to the content identifier (`source_type: azure_blob`, `source_name` = the storage account, plus `container` and `path`) so an `azure_blob_content_retriever` executor can fetch the payload; the message origin stays in `data.service_bus.source` (`<namespace>/<entity>`). The ContentFlow identity needs read access (for example **Storage Blob Data Reader**) on that storage account.
+- Messages that cannot be mapped, including any blob reference error, are dead-lettered with reason `InvalidMessage`; messages whose hand-off fails are redelivered and moved to the dead-letter queue after 10 delivery attempts. Monitor the dead-letter queues.
 - Consumers of the output queue need the **Azure Service Bus Data Receiver** role.
+
+### Delivery guarantee
+
+Delivery is at-least-once. A message is completed only after its processing task is queued, so a message whose completion fails after the hand-off (lock lost, connection error) is redelivered and processed again. Make consumers and downstream steps idempotent by message ID. The output executor builds its message ID from the content item (default `{id.unique_id}-{executor_id}`), so a repeated run produces the same ID. If producers may resend messages, also set `requiresDuplicateDetection` on the queues (it can only be set when the queue is created).
+
+### Polling interval
+
+The worker reads `polling_interval_seconds` from the saved pipeline when it first schedules it. If the setting is absent, it uses the worker's `DEFAULT_POLLING_INTERVAL_SECONDS` (300 seconds by default), not the catalog default. Only pipelines attached to a vault are polled. The scheduler checks for ready pipelines every `SCHEDULER_SLEEP_INTERVAL_SECONDS` (5 seconds by default), which is the lower bound of the effective interval. Each polling cycle receives up to `max_results` messages (default 100) before the next wait.
 
 ### Disable it later
 
-Set `ENABLE_SERVICE_BUS` to `false` and run `azd up` (or `azd provision`). The environment variables are removed from the API and worker. Provisioning is incremental, so an existing namespace is not deleted; remove it manually when you no longer need it.
+Set `ENABLE_SERVICE_BUS` to `false` and run `azd up` (or `azd provision`). The environment variables are removed from the API and worker, and the Service Bus outputs become empty. Provisioning is incremental, so an existing namespace is not deleted; remove it manually when you no longer need it.
 
 ### Terraform
 

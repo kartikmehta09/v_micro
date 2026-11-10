@@ -246,4 +246,7 @@ class AzureServiceBusConnector(ConnectorBase):
             self.credential = None
 
         self._is_initialized = False
+        # Fresh locks so the connector can initialize again on a new event loop
+        self._senders_lock = asyncio.Lock()
+        self._initialization_lock = asyncio.Lock()
         logger.info(f"Cleaned up ServiceBusConnector '{self.name}'")

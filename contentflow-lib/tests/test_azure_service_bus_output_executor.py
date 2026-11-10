@@ -9,6 +9,8 @@ import pytest
 from contentflow.executors.azure_service_bus_output_executor import AzureServiceBusOutputExecutor
 from contentflow.models import Content, ContentIdentifier
 
+pytestmark = pytest.mark.asyncio
+
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -138,3 +140,42 @@ async def test_ac09_send_error_recorded_and_raised():
     assert summary["error"] == "boom"
     assert summary["entity"] == "output-q"
     assert summary["message_id"] == "doc-1-sb_out"
+
+
+async def test_ac08_connector_released_after_run():
+    """The connector is released after each process_input call and re-initializes on the next."""
+
+    class FakeConnector:
+        def __init__(self):
+            self.initialized = False
+            self.initialize_count = 0
+            self.cleanup_count = 0
+            self.sent = []
+
+        async def send_message(self, entity, message):
+            if not self.initialized:
+                self.initialized = True
+                self.initialize_count += 1
+            self.sent.append(message.message_id)
+
+        async def cleanup(self):
+            self.cleanup_count += 1
+            self.initialized = False
+
+    executor = _make_executor()
+    connector = FakeConnector()
+    executor.connector = connector
+
+    first = await executor.process_input(_make_content({"a": 1}, unique_id="d1"), MagicMock())
+    assert connector.cleanup_count == 1
+    assert first.summary_data["service_bus_output"]["status"] == "sent"
+
+    await executor.process_input([_make_content({"a": 2}, unique_id="d2")], MagicMock())
+    assert connector.cleanup_count == 2
+    assert connector.initialize_count == 2
+    assert connector.sent == ["d1-sb_out", "d2-sb_out"]
+
+    # A cleanup failure is logged, not raised
+    connector.cleanup = AsyncMock(side_effect=RuntimeError("close failed"))
+    result = await executor.process_input(_make_content({"a": 3}, unique_id="d3"), MagicMock())
+    assert result.summary_data["service_bus_output"]["status"] == "sent"

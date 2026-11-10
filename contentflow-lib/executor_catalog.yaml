@@ -399,7 +399,7 @@ executor_catalog:
       blob_reference_field:
         type: string
         title: "Blob Reference Field"
-        description: "Dot path in the JSON body of a blob URL or an object with container and path (and optional account). Maps to the content identifier so a blob content retriever can fetch the payload. Messages without a valid reference are dead-lettered."
+        description: "Dot path in the JSON body of a blob URL or an object with container and path (and optional account). Maps to the content identifier (source type azure_blob, source name = storage account) so a blob content retriever can fetch the payload. Requires the allowed storage account. Messages without a valid reference are dead-lettered."
         placeholder: "payload.blob"
         required: false
         default: null
@@ -408,7 +408,7 @@ executor_catalog:
       allowed_blob_storage_account:
         type: string
         title: "Allowed Blob Storage Account"
-        description: "Reject blob references that name a different storage account"
+        description: "Storage account name that blob references must name (a reference to another account is dead-lettered). Required when a blob reference field is set; also used when the reference has no account."
         required: false
         default: null
         ui_component: "input"

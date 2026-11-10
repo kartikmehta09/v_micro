@@ -91,6 +91,7 @@ class _MinimalInput(InputExecutor):
         return []
 
 
+@pytest.mark.asyncio
 async def test_ac17_input_executor_hooks_are_noop():
     """An input executor that does not override the hooks is unaffected by them."""
     executor = _MinimalInput(id="minimal", settings={})

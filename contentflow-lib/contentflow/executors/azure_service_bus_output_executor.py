@@ -4,8 +4,9 @@ import json
 import logging
 import re
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Union
 
+from agent_framework import WorkflowContext
 from azure.servicebus import ServiceBusMessage
 
 from .parallel_executor import ParallelExecutor
@@ -221,6 +222,20 @@ class AzureServiceBusOutputExecutor(ParallelExecutor):
     # ------------------------------------------------------------------
     # Processing
     # ------------------------------------------------------------------
+
+    async def process_input(
+        self,
+        input: Union[Content, List[Content]],
+        ctx: WorkflowContext[Union[Content, List[Content]], Union[Content, List[Content]]]
+    ) -> Union[Content, List[Content]]:
+        """Send the content, then release the connector; each worker task runs in its own event loop."""
+        try:
+            return await super().process_input(input, ctx)
+        finally:
+            try:
+                await self.connector.cleanup()
+            except Exception as e:
+                logger.warning(f"{self.id}: failed to clean up connector: {type(e).__name__}")
 
     async def process_content_item(self, content: Content) -> Content:
         """Send the content item to Azure Service Bus."""

@@ -46,9 +46,9 @@ The body is JSON (or text). The executor maps the message to a content item:
 | Content field | Value |
 |---|---|
 | `id.canonical_id`, `id.unique_id` | Message ID (or `sb-<sequence number>` when absent) |
-| `id.source_type` | `azure_service_bus` |
+| `id.source_type` | `azure_service_bus` (`azure_blob` when a blob reference is mapped, see below) |
 | `data["body"]` | Parsed JSON body, or text (field name set by `body_field`) |
-| `data["service_bus"]` | Message ID, sequence number, correlation ID, subject, content type, session ID, enqueued time, delivery count, application properties, entity |
+| `data["service_bus"]` | Message ID, sequence number, correlation ID, subject, content type, session ID, enqueued time, delivery count, application properties, entity, and `source` (`<namespace>/<entity>`) |
 
 Example body:
 
@@ -56,7 +56,7 @@ Example body:
 { "event": "sample.created", "data": { "title": "Service Bus sample", "priority": "normal" } }
 ```
 
-To send a large payload, store it in Blob Storage and send a reference. Set `blob_reference_field` to the dot path of the reference and, optionally, `allowed_blob_storage_account`:
+To send a large payload (claim check), store it in Blob Storage and send a reference. Set `blob_reference_field` to the dot path of the reference. `allowed_blob_storage_account` is **required** whenever `blob_reference_field` is set (the executor fails to initialize without it):
 
 ```yaml
 - id: receive
@@ -72,7 +72,7 @@ To send a large payload, store it in Blob Storage and send a reference. Set `blo
 { "document": { "blob": { "container": "content", "path": "inbox/report.pdf" } } }
 ```
 
-The reference can also be a blob URL. It maps to the content identifier (container, path, file name), so a blob content retriever executor later in the pipeline can fetch the file (see sample `09-blob-input`).
+The reference is either an object with `container` and `path` (and an optional `account`, which must equal the allowed account) or a blob URL `https://<account>.blob.<suffix>/<container>/<path>` whose account must equal the allowed account. The executor maps it to the content identifier (`source_type: azure_blob`, `source_name` = the storage account, `container`, `path`), so an `azure_blob_content_retriever` executor later in the pipeline can fetch the file (see sample `09-blob-input`); `data["service_bus"]["source"]` keeps the `<namespace>/<entity>` origin. The ContentFlow identity needs read access (for example **Storage Blob Data Reader**) on that storage account. Any mapping error, including a missing or disallowed reference, dead-letters the message with reason `InvalidMessage`.
 
 ## Output message format
 
@@ -81,7 +81,7 @@ The reference can also be a blob URL. It maps to the content identifier (contain
 | `message_format: json` (default) | The message body is the content item, or the value at `content_field` |
 | `message_format: cloudevents` | The body is a CloudEvents 1.0 envelope (`specversion`, `id`, `source`, `type`, `subject`, `time`, `datacontenttype`, `data`); content type `application/cloudevents+json` |
 
-The message ID defaults to `{id.unique_id}-{executor_id}`, so retries of the same item produce the same ID. `subject_template`, `correlation_id_field`, `application_properties`, `application_property_fields`, and `time_to_live_seconds` are optional. The result is recorded in the content `summary_data["service_bus_output"]` (`entity`, `message_id`, `status`, `sent_at`); a send failure is recorded with `status: "error"` and raised.
+The message ID defaults to `{id.unique_id}-{executor_id}`, so retries of the same item produce the same ID. `subject_template`, `correlation_id_field`, `application_properties`, `application_property_fields`, and `time_to_live_seconds` are optional. The result is recorded in the content `summary_data["service_bus_output"]` (`entity`, `message_id`, `status`, `sent_at`); a send failure is recorded with `status: "error"` and raised. The output executor releases its Service Bus connection at the end of each run and reconnects on the next one.
 
 ## Settlement behavior (vault runs)
 
@@ -91,13 +91,17 @@ When the pipeline is the input of an enabled vault, the source worker receives m
 |---|---|
 | Processing task queued | Message completed |
 | Creating or queuing the task fails, or the crawl ends before hand-off | Message abandoned; Service Bus redelivers it and dead-letters it after the queue's maximum delivery count |
-| Message cannot be mapped (invalid JSON when required, missing or disallowed blob reference) | Message dead-lettered with reason `InvalidMessage` |
+| Message cannot be mapped (invalid JSON when required, missing or disallowed blob reference, any other mapping error) | Message dead-lettered with reason `InvalidMessage` |
 
 Use `batch_size: 1` (the default) so each message becomes its own execution.
+
+**Delivery is at-least-once.** If completing a message fails after the hand-off (lock lost, connection error), Service Bus redelivers it and it is processed again. Make consumers idempotent by message ID.
+
+**Polling interval.** The worker reads `polling_interval_seconds` from the saved pipeline when it first schedules it. If the setting is absent it uses the worker's `DEFAULT_POLLING_INTERVAL_SECONDS` (300 seconds by default), not the catalog default, so set it explicitly. Only pipelines attached to a vault are polled, and the scheduler's check interval (`SCHEDULER_SLEEP_INTERVAL_SECONDS`, 5 seconds by default) is the lower bound.
 
 ## Key Concepts
 
 1. **Peek-lock receive**: a message is locked while ContentFlow hands it off, never deleted before the work is queued
-2. **Claim check**: large payloads stay in Blob Storage; the message carries a reference
-3. **Deterministic message IDs**: duplicate output messages can be detected by consumers
+2. **Claim check**: large payloads stay in Blob Storage; the message carries a reference to an allowed storage account
+3. **Deterministic message IDs**: duplicate output messages can be detected by consumers (delivery is at-least-once)
 4. **Dead-letter queues**: monitor them for invalid or repeatedly failing messages

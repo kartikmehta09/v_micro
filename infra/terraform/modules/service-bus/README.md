@@ -6,8 +6,10 @@ Standalone Terraform module that creates the same Azure Service Bus resources as
 
 - A Service Bus namespace with local (shared key) authentication disabled, TLS 1.2, and Microsoft Entra ID access only.
 - An input queue and an output queue (lock duration `PT1M`, maximum delivery count 10, dead-lettering on message expiration).
-- **Azure Service Bus Data Sender** and **Azure Service Bus Data Receiver** role assignments for each principal in `data_role_principal_ids`.
+- **Azure Service Bus Data Sender** and **Azure Service Bus Data Receiver** role assignments for each principal in `data_role_principal_ids` and, when set, for `deployer_principal_id`.
 - `ailz-integrated` mode only: public network access disabled, a private endpoint with a DNS zone group in the existing `privatelink.servicebus.windows.net` zone.
+
+Zone redundancy for Premium namespaces is managed by the platform in `azurerm` 4.x (the provider has no `zone_redundant` argument), while the Bicep module sets it explicitly.
 
 | | `basic` | `ailz-integrated` |
 |---|---|---|
@@ -73,7 +75,8 @@ module "service_bus" {
 | `output_queue_name` | string | `contentflow-output` | Queue that output executors publish to |
 | `max_delivery_count` | number | `10` | Delivery attempts before a message is dead-lettered |
 | `lock_duration` | string | `PT1M` | Message lock duration (ISO 8601) |
-| `data_role_principal_ids` | list(string) | `[]` | Principals granted Data Sender and Data Receiver |
+| `data_role_principal_ids` | list(string) | `[]` | Principals granted Data Sender and Data Receiver. Assignment keys are list positions, so reordering the list recreates the assignments |
+| `deployer_principal_id` | string | `null` | Object ID of the user or service principal running the deployment, granted Data Sender and Data Receiver for smoke tests (no principal type is set, so users work too). Must be known at plan time, for example `data.azurerm_client_config.current.object_id` |
 | `private_endpoint_subnet_id` | string | `null` | Subnet for the private endpoint (ailz-integrated) |
 | `private_dns_zone_id` | string | `null` | Existing `privatelink.servicebus.windows.net` zone (ailz-integrated) |
 | `tags` | map(string) | `{}` | Tags for all resources |
@@ -115,4 +118,4 @@ terraform -chdir=infra/terraform/modules/service-bus init -backend=false
 terraform -chdir=infra/terraform/modules/service-bus validate
 ```
 
-`init` creates a `.terraform/` directory and a lock file; do not commit them.
+`init` creates a `.terraform/` directory and a lock file; `infra/terraform/.gitignore` excludes them (the root configuration that consumes the module owns its lock file).

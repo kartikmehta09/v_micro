@@ -6,13 +6,27 @@ locals {
   data_roles = ["Azure Service Bus Data Sender", "Azure Service Bus Data Receiver"]
 
   # Keys are built from list positions and role names so they are known at plan time.
-  role_assignments = {
+  # Reordering data_role_principal_ids changes the keys and recreates the assignments.
+  identity_role_assignments = {
     for pair in setproduct(range(length(var.data_role_principal_ids)), local.data_roles) :
     "${pair[0]}-${pair[1]}" => {
-      principal_id = var.data_role_principal_ids[pair[0]]
-      role         = pair[1]
+      principal_id   = var.data_role_principal_ids[pair[0]]
+      role           = pair[1]
+      principal_type = "ServicePrincipal"
     }
   }
+
+  # The deployer can be a user or a service principal, so no principal type is set.
+  deployer_role_assignments = var.deployer_principal_id == null ? {} : {
+    for role in local.data_roles :
+    "deployer-${role}" => {
+      principal_id   = var.deployer_principal_id
+      role           = role
+      principal_type = null
+    }
+  }
+
+  role_assignments = merge(local.identity_role_assignments, local.deployer_role_assignments)
 }
 
 resource "azurerm_servicebus_namespace" "this" {
@@ -82,7 +96,7 @@ resource "azurerm_role_assignment" "data" {
   scope                = azurerm_servicebus_namespace.this.id
   role_definition_name = each.value.role
   principal_id         = each.value.principal_id
-  principal_type       = "ServicePrincipal"
+  principal_type       = each.value.principal_type
 }
 
 resource "azurerm_private_endpoint" "this" {

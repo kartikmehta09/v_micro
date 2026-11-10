@@ -8,6 +8,8 @@ import pytest
 
 from contentflow.executors.azure_service_bus_input import AzureServiceBusInputExecutor
 
+pytestmark = pytest.mark.asyncio
+
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -123,6 +125,7 @@ async def test_ac01_crawl_maps_message_to_content():
     assert metadata["delivery_count"] == 2
     assert metadata["application_properties"] == {"tenant": "t1", "count": 3}
     assert metadata["entity"] == "input-q"
+    assert metadata["source"] == "contoso.servicebus.windows.net/input-q"
     assert "blob_reference" not in metadata
     assert "peeked" not in metadata
 
@@ -154,6 +157,30 @@ async def test_ac01_acknowledge_success_completes_messages():
     receiver.complete_message.assert_awaited_once()
     receiver.close.assert_awaited_once()
     executor.connector.cleanup.assert_awaited_once()
+
+
+async def test_ac01_complete_failure_is_contained():
+    """A failing complete call does not abort acknowledgment of the other messages."""
+    first = _json_message({"a": 1}, message_id="m1", sequence_number=1)
+    second = _json_message({"a": 2}, message_id="m2", sequence_number=2)
+    receiver = _make_receiver([[first, second], []])
+
+    async def complete(message):
+        if message is first:
+            raise RuntimeError("lock lost")
+
+    receiver.complete_message = AsyncMock(side_effect=complete)
+    executor = _make_executor(receiver, batch_size=2)
+
+    gen = executor.crawl()
+    contents, _ = await gen.__anext__()
+    await executor.acknowledge_batch(contents, True)
+
+    assert receiver.complete_message.await_count == 2
+    receiver.complete_message.assert_any_await(second)
+
+    with pytest.raises(StopAsyncIteration):
+        await gen.__anext__()
 
 
 # ---------------------------------------------------------------------------
@@ -250,6 +277,71 @@ async def test_ac03_disallowed_blob_account_is_dead_lettered():
 
 
 # ---------------------------------------------------------------------------
+# AC-03: robustness and blob reference validation
+# ---------------------------------------------------------------------------
+
+async def test_ac03_blob_reference_requires_allowed_account():
+    """A blob reference field without the allowed storage account is rejected at init."""
+    with pytest.raises(ValueError, match="allowed_blob_storage_account"):
+        _make_executor(_make_receiver(), blob_reference_field="data.url")
+
+
+async def test_ac03_blob_reference_validation_rules():
+    """The host must be <account>.blob.<suffix>; explicit accounts must match the allowed account."""
+    bodies = {
+        "bad-host": {"u": "https://stacct.blob./docs/f.pdf"},
+        "no-suffix": {"u": "https://stacct.blob/docs/f.pdf"},
+        "no-account": {"u": "https://.blob.core.windows.net/docs/f.pdf"},
+        "not-blob": {"u": "https://stacct.file.core.windows.net/docs/f.pdf"},
+        "obj-other": {"u": {"account": "other", "container": "docs", "path": "f.pdf"}},
+    }
+    messages = [_json_message(body, message_id=key) for key, body in bodies.items()]
+    good = _json_message(
+        {"u": "https://STACCT.blob.core.usgovcloudapi.net/docs/f.pdf"}, message_id="good"
+    )
+    receiver = _make_receiver([messages + [good], []])
+    executor = _make_executor(
+        receiver,
+        batch_size=10,
+        blob_reference_field="u",
+        allowed_blob_storage_account="stacct",
+    )
+
+    batches = await _crawl_all(executor)
+
+    assert [c.id.unique_id for batch in batches for c in batch] == ["good"]
+    assert receiver.dead_letter_message.await_count == len(bodies)
+
+
+async def test_ac03_mapping_error_is_dead_lettered():
+    """An unexpected mapping error dead-letters that message without aborting the crawl."""
+    broken = _json_message({"a": 1}, message_id="broken")
+    fine = _json_message({"a": 2}, message_id="fine")
+    receiver = _make_receiver([[broken, fine], []])
+    executor = _make_executor(receiver, batch_size=2)
+
+    original = executor._map_message
+
+    def flaky(message):
+        if message is broken:
+            raise LookupError("secret body content")
+        return original(message)
+
+    executor._map_message = flaky
+
+    batches = await _crawl_all(executor)
+
+    assert [c.id.unique_id for batch in batches for c in batch] == ["fine"]
+    receiver.dead_letter_message.assert_awaited_once()
+    args, kwargs = receiver.dead_letter_message.await_args
+    assert args == (broken,)
+    assert kwargs["reason"] == "InvalidMessage"
+    assert "LookupError" in kwargs["error_description"]
+    assert "secret" not in kwargs["error_description"]
+    receiver.complete_message.assert_awaited_once_with(fine)
+
+
+# ---------------------------------------------------------------------------
 # AC-04: blob references map the content identifier
 # ---------------------------------------------------------------------------
 
@@ -269,9 +361,14 @@ async def test_ac04_blob_reference_url_maps_identifier():
     batches = await _crawl_all(executor)
 
     content = batches[0][0]
+    assert content.id.source_type == "azure_blob"
+    assert content.id.source_name == "stacct"
+    assert content.id.canonical_id == "m"
+    assert content.id.unique_id == "m"
     assert content.id.container == "docs"
     assert content.id.path == "folder/my file.pdf"
     assert content.id.filename == "my file.pdf"
+    assert content.data["service_bus"]["source"] == "contoso.servicebus.windows.net/input-q"
     assert content.data["service_bus"]["blob_reference"] == {
         "account": "stacct",
         "container": "docs",
@@ -293,15 +390,18 @@ async def test_ac04_blob_reference_object_maps_identifier():
     batches = await _crawl_all(executor)
 
     content = batches[0][0]
+    assert content.id.source_type == "azure_blob"
+    assert content.id.source_name == "stacct"
     assert content.id.container == "inbox"
     assert content.id.path == "a/b/report.docx"
     assert content.id.filename == "report.docx"
+    assert content.data["service_bus"]["source"] == "contoso.servicebus.windows.net/input-q"
     assert content.data["service_bus"]["blob_reference"]["account"] == "stacct"
 
     # A reference without a path cannot be mapped
     incomplete = _json_message({"file": {"container": "inbox"}}, message_id="m2")
     receiver = _make_receiver([[incomplete], []])
-    executor = _make_executor(receiver, blob_reference_field="file")
+    executor = _make_executor(receiver, blob_reference_field="file", allowed_blob_storage_account="stacct")
     assert await _crawl_all(executor) == []
     receiver.dead_letter_message.assert_awaited_once()
 
