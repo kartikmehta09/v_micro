@@ -24,7 +24,7 @@ pipelines:
           batch_size: 10                # use 1 in a vault to isolate each message in its own execution
           max_results: 100
           max_wait_time_seconds: 5
-          polling_interval_seconds: 10   # read by the worker from the saved pipeline; absent = worker default (300 s)
+          polling_interval_seconds: 10   # read by the worker from the saved pipeline; absent = worker default (60 s if set in App Configuration, else 300 s)
           parse_json_body: true
           require_json_body: true       # dead-letter messages that are not JSON
           body_field: "body"

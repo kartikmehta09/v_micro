@@ -100,7 +100,7 @@ A platform team that manages infrastructure with Terraform uses a ContentFlow Se
 | ID | Measurable outcome (technology-agnostic) | How it is measured |
 |---|---|---|
 | SC-001 | No message is settled as complete unless its work was handed off; every failed hand-off is recoverable from the source | Unit tests of acknowledgement paths |
-| SC-002 | A deployment with the option disabled contains no new resource, setting, or output value | Template review of conditional resources and settings; Bicep build |
+| SC-002 | A deployment with the option disabled contains no new resource or app setting; its Service Bus outputs are only the disabled flag and empty values | Template review of conditional resources and settings; Bicep build |
 | SC-003 | The option works in both deployment modes from the same parameters | Bicep build and lint; Terraform validate |
 | SC-004 | Existing library tests keep passing | `pytest` of `contentflow-lib/tests` |
 
@@ -139,6 +139,7 @@ A platform team that manages infrastructure with Terraform uses a ContentFlow Se
 - Q: How should Terraform be covered when ContentFlow has no Terraform today? → A: a standalone, reusable Terraform module for the Service Bus resources, equivalent to the Bicep module; azd keeps using Bicep (decided by the repository owner under the autonomous-execution instruction; applied to FR-013, AC-16).
 - Q: In AI Landing Zone mode, who provides the Service Bus private DNS zone? → A: the landing zone; ContentFlow uses the existing zone, the helper script discovers it, and deployment fails fast when it is missing (decided by the repository owner under the autonomous-execution instruction; applied to FR-011, FR-012, AC-14, AC-15).
 - Q: How do the API and worker receive the Service Bus settings in AI Landing Zone mode, where App Configuration keys depend on a post-provision hook? → A: as Container Apps environment variables set by Bicep in both modes, referenced from pipelines with `${ENV_VAR}` (derived from the repository, applied to FR-010).
+- Q: Bicep outputs cannot be conditional; what may a disabled deployment output? → A: `SERVICE_BUS_ENABLED=false` and empty Service Bus values, with no resource or app setting (found by the pre-review analysis; decided by the repository owner under the autonomous-execution instruction; applied to SC-002 in review round R2).
 
 ## 9. Spec Change Requests
 
@@ -149,3 +150,4 @@ None.
 | Round | Date | Revision | Reviewers (role and handle) | Outcome | Record |
 |---|---|---|---|---|---|
 | R1 | 2026-11-10 | working tree (uncommitted) | Repository owner (Product Owner and architect roles) — mariofonteles, via autonomous-execution instruction | Approved for implementation; confirmation at code review | [review.md](review.md) |
+| R2 | 2026-11-10 | commit 27fce4f + SC-002 wording | Repository owner — mariofonteles, via autonomous-execution instruction | SC-002 clarified (outputs); no behavior change; confirmation at code review | [review.md](review.md) |

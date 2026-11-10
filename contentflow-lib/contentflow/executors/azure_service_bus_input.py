@@ -296,7 +296,14 @@ class AzureServiceBusInputExecutor(InputExecutor):
 
             contents: List[Content] = []
             for message in messages or []:
-                content, problem = self._map_message(message)
+                try:
+                    content, problem = self._map_message(message)
+                except Exception as e:
+                    logger.warning(
+                        f"{self.id}: skipping peeked message {self._message_ref(message)}: "
+                        f"mapping failed: {type(e).__name__}"
+                    )
+                    continue
                 if content is None:
                     logger.debug(f"{self.id}: skipping peeked invalid message: {problem}")
                     continue

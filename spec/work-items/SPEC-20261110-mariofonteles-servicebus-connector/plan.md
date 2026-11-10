@@ -3,7 +3,7 @@
 **Spec:** [spec.md](spec.md) (status Ready, last updated 2026-11-10) · **Feature:** none
 **Engineer:** mariofonteles · **Agent:** FAF-Execution-Conductor (implementation by FAF-Developer-Agent)
 **Branch / worktree:** feat/SPEC-20261110-mariofonteles-servicebus-connector · main worktree
-**Status:** Approved
+**Status:** Done (Definition of Done met; environment checks deferred to the integration-test session)
 **Created:** 2026-11-10 · **Last updated:** 2026-11-10
 **Revision:** 2 — design corrections from the pre-review analysis (same spec revision; AC-04 and FR-004 were not met by revision 1). Changes: sections 4.1, 4.2, 4.3, and tasks T020–T025. Approved under the repository owner's autonomous-execution instruction.
 
@@ -104,7 +104,7 @@ Output message (output executor): body is `make_safe_json(content.model_dump())`
 
 **Terraform (`infra/terraform/modules/service-bus`).** `versions.tf` (Terraform >= 1.6, `azurerm` ~> 4.0), `variables.tf` (name, resource_group_name, location, deployment_mode with validation, sku nullable, premium_capacity, input/output queue names, max_delivery_count, lock_duration, data_role_principal_ids, private_endpoint_subnet_id, private_dns_zone_id, tags), `main.tf` (namespace with `local_auth_enabled = false`, public network access per mode, `minimum_tls_version = "1.2"`, queues, Data Sender and Data Receiver role assignments, private endpoint with DNS zone group in AILZ mode, lifecycle preconditions for AILZ prerequisites and Premium), `outputs.tf` (namespace ID and name, fully qualified namespace, queue names, `app_environment_variables` map). Rev. 2: `deployer_principal_id` (nullable) granted Data Sender and Data Receiver without a principal type (user or service principal, parity with Bicep); `infra/terraform/.gitignore` for `.terraform/`, lock files, and state; the module README notes that zone redundancy is managed by the platform in azurerm 4.x. Usage documented in `infra/README.md`.
 
-**Documentation and sample.** `infra/README.md` section "Optional: Azure Service Bus connector" (prompt and presets, what is deployed per mode, AILZ prerequisite and helper, app settings, Terraform usage, producer requirements). `.env.template` variables. Root `README.md` feature bullet; `AGENTS.md` connector and executor lists. `contentflow-lib/samples/45-service-bus-connector/` with `README.md`, `service_bus_pipeline.yaml` (input → blob content retriever optional → pass-through → output), and `run.py` following `13-blob-output-sample/run.py`.
+**Documentation and sample.** `infra/README.md` section "Optional: Azure Service Bus connector" (prompt and presets, what is deployed per mode, AILZ prerequisite and helper, app settings, Terraform usage, producer requirements). `.env.template` variables. Root `README.md` feature bullet; `AGENTS.md` connector and executor lists. `contentflow-lib/samples/45-service-bus-connector/` with `README.md`, `service_bus_config.yaml` (input → pass-through → output, with a commented claim-check variant), and `service_bus_example.py`, following the `09-blob-input` and `44-conditional-routing` conventions.
 
 ### 4.4 Files to change
 
@@ -131,24 +131,24 @@ Output message (output executor): body is `make_safe_json(content.model_dump())`
 
 | Spec item | Test (name) | Level | File | Status |
 |---|---|---|---|---|
-| AC-01, FR-002 | `test_ac01_crawl_maps_message_to_content` | Unit | `contentflow-lib/tests/test_azure_service_bus_input.py` | Planned |
-| AC-01, FR-003, SC-001 | `test_ac01_acknowledge_success_completes_messages` | Unit | same | Planned |
-| AC-02, FR-003, SC-001 | `test_ac02_acknowledge_failure_abandons_messages`, `test_ac02_end_crawl_abandons_pending_messages` | Unit | same | Planned |
-| AC-03, FR-003, FR-004 | `test_ac03_invalid_json_is_dead_lettered`, `test_ac03_disallowed_blob_account_is_dead_lettered` | Unit | same | Planned |
-| AC-04, FR-004 | `test_ac04_blob_reference_url_maps_identifier`, `test_ac04_blob_reference_object_maps_identifier` | Unit | same | Planned |
-| AC-05 | `test_ac05_topic_subscription_receiver` | Unit | same | Planned |
-| AC-06 | `test_ac06_empty_source_yields_nothing` | Unit | same | Planned |
-| AC-07, FR-005 | `test_ac07_process_input_peeks_without_settling` | Unit | same | Planned |
-| AC-08, FR-007 | `test_ac08_json_message`, `test_ac08_cloudevents_message`, `test_ac08_message_properties_and_summary` | Unit | `contentflow-lib/tests/test_azure_service_bus_output_executor.py` | Planned |
-| AC-09 | `test_ac09_send_error_recorded_and_raised` | Unit | same | Planned |
-| AC-10, FR-001, FR-008 | `test_ac10_namespace_normalization_and_env_substitution`, `test_ac10_credential_validation`, `test_ac10_catalog_entries_load` | Unit | `contentflow-lib/tests/test_azure_service_bus_connector.py` | Planned |
-| AC-11, FR-009, SC-002 | Bicep build; review of `enableServiceBus` conditions and parameters file | Static (manual review) | `infra/bicep/main.bicep` | Planned |
-| AC-12, AC-13, FR-010, FR-011, SC-003 | `az bicep build`, `az bicep lint` | Static | `infra/bicep/` | Planned |
-| AC-14 | Review of fail expressions; deployment check deferred to the integration-test discussion | Manual (needs a subscription) | `infra/bicep/main.bicep` | Planned |
-| AC-15, FR-012 | `bash -n infra/scripts/get-ailz-resources.sh`; review | Static | script | Planned |
-| AC-16, FR-013 | `terraform fmt -check`, `terraform init -backend=false`, `terraform validate` | Static | `infra/terraform/modules/service-bus` | Planned |
-| AC-17, FR-006, SC-004 | `test_ac17_input_executor_hooks_are_noop`; existing library tests | Unit | `contentflow-lib/tests/` | Planned |
-| AC-18, FR-014 | `git grep -n -i -E "<customer names>"` returns nothing | Static | repository | Planned |
+| AC-01, FR-002 | `test_ac01_crawl_maps_message_to_content` | Unit | `contentflow-lib/tests/test_azure_service_bus_input.py` | Passed |
+| AC-01, FR-003, SC-001 | `test_ac01_acknowledge_success_completes_messages`, `test_ac01_complete_failure_is_contained` (rev. 2) | Unit | same | Passed |
+| AC-02, FR-003, SC-001 | `test_ac02_acknowledge_failure_abandons_messages`, `test_ac02_end_crawl_abandons_pending_messages` | Unit | same | Passed |
+| AC-03, FR-003, FR-004 | `test_ac03_invalid_json_is_dead_lettered`, `test_ac03_disallowed_blob_account_is_dead_lettered`, `test_ac03_blob_reference_requires_allowed_account`, `test_ac03_blob_reference_validation_rules`, `test_ac03_mapping_error_is_dead_lettered` (rev. 2) | Unit | same | Passed |
+| AC-04, FR-004 | `test_ac04_blob_reference_url_maps_identifier`, `test_ac04_blob_reference_object_maps_identifier` | Unit | same | Passed |
+| AC-05 | `test_ac05_topic_subscription_receiver` | Unit | same | Passed |
+| AC-06 | `test_ac06_empty_source_yields_nothing` | Unit | same | Passed |
+| AC-07, FR-005 | `test_ac07_process_input_peeks_without_settling` | Unit | same | Passed |
+| AC-08, FR-007 | `test_ac08_json_message`, `test_ac08_cloudevents_message`, `test_ac08_message_properties_and_summary`, `test_ac08_connector_released_after_run` (rev. 2) | Unit | `contentflow-lib/tests/test_azure_service_bus_output_executor.py` | Passed |
+| AC-09 | `test_ac09_send_error_recorded_and_raised` | Unit | same | Passed |
+| AC-10, FR-001, FR-008 | `test_ac10_namespace_normalization_and_env_substitution`, `test_ac10_credential_validation`, `test_ac10_catalog_entries_load` | Unit | `contentflow-lib/tests/test_azure_service_bus_connector.py` | Passed |
+| AC-11, FR-009, SC-002 | Bicep build; review of `enableServiceBus` conditions and parameters file | Static (manual review) | `infra/bicep/main.bicep` | Passed |
+| AC-12, AC-13, FR-010, FR-011, SC-003 | `az bicep build`, `az bicep lint` | Static | `infra/bicep/` | Passed |
+| AC-14 | Review of fail expressions; deployment check deferred to the integration-test discussion | Manual (needs a subscription) | `infra/bicep/main.bicep` | Static review passed; deployment check deferred |
+| AC-15, FR-012 | `bash -n infra/scripts/get-ailz-resources.sh`; review | Static | script | Passed |
+| AC-16, FR-013 | `terraform fmt -check`, `terraform init -backend=false`, `terraform validate` | Static | `infra/terraform/modules/service-bus` | Passed |
+| AC-17, FR-006, SC-004 | `test_ac17_input_executor_hooks_are_noop`; existing library tests; worker hooks by code review (no worker test suite) | Unit + review | `contentflow-lib/tests/`, `contentflow-worker/app/worker/source_worker.py` | Passed |
+| AC-18, FR-014 | `git grep -n -i -E "<customer names>"` returns nothing | Static | repository | Passed |
 
 ## 6. Validation plan
 
@@ -193,26 +193,26 @@ None.
 
 ## 12. Pre-implementation analysis and approval
 
-- **Analysis ([analysis.md](analysis.md)):** 2026-11-10 — CRITICAL 0, HIGH 0, MEDIUM 1 (accepted), LOW 1; coverage 100%
+- **Pre-review analysis ([analysis.md](analysis.md)):** 2026-11-10, fresh context, two rounds; round 2: CRITICAL 0, HIGH 0, MEDIUM 1 (spec clarified in R2), LOW 8 (fixed); coverage 18/18 AC, 14/14 FR, 4/4 SC. Pre-implementation analysis: 2026-11-10 — CRITICAL 0, HIGH 0, MEDIUM 1 (accepted), LOW 1; coverage 100%
 - **Approval:** repository owner (mariofonteles), 2026-11-10, autonomous-execution instruction (yolo mode); nothing blocking
 
 ## 13. AC evidence (filled at verification)
 
 | AC | Test | Command | Result |
 |---|---|---|---|
-| AC-01 | `test_ac01_crawl_maps_message_to_content`, `test_ac01_acknowledge_success_completes_messages`; worker: `InputSourceWorker._process_pipeline` calls `_acknowledge_batch` (`acknowledge_batch(batch, True)`) in `contentflow-worker/app/worker/source_worker.py` | `cd contentflow-lib; $env:PYTHONPATH='.'; .\.venv\Scripts\python -m pytest tests/test_azure_service_bus_connector.py tests/test_azure_service_bus_input.py tests/test_azure_service_bus_output_executor.py -q`; `python -m py_compile contentflow-worker/app/worker/source_worker.py` | passed (19 passed); py_compile exit 0 |
-| AC-02 | `test_ac02_acknowledge_failure_abandons_messages`, `test_ac02_end_crawl_abandons_pending_messages`; worker: `_process_pipeline` (`acknowledge_batch(batch, False, str(e))` on task-creation failure; `_end_crawl` in `finally`) in `source_worker.py` | same as AC-01 | passed (19 passed); py_compile exit 0 |
-| AC-03 | `test_ac03_invalid_json_is_dead_lettered`, `test_ac03_disallowed_blob_account_is_dead_lettered` | same as AC-01 | passed (19 passed) |
-| AC-04 | `test_ac04_blob_reference_url_maps_identifier`, `test_ac04_blob_reference_object_maps_identifier` | same as AC-01 | passed (19 passed) |
-| AC-05 | `test_ac05_topic_subscription_receiver` | same as AC-01 | passed (19 passed) |
-| AC-06 | `test_ac06_empty_source_yields_nothing` | same as AC-01 | passed (19 passed) |
-| AC-07 | `test_ac07_process_input_peeks_without_settling` | same as AC-01 | passed (19 passed) |
-| AC-08 | `test_ac08_json_message`, `test_ac08_cloudevents_message`, `test_ac08_message_properties_and_summary` | same as AC-01 | passed (19 passed) |
-| AC-09 | `test_ac09_send_error_recorded_and_raised` | same as AC-01 | passed (19 passed) |
-| AC-10 | `test_ac10_namespace_normalization_and_env_substitution`, `test_ac10_credential_validation`, `test_ac10_catalog_entries_load` | same as AC-01 | passed (19 passed) |
-| AC-17 | `test_ac17_input_executor_hooks_are_noop`; full library suite | same as AC-01; `cd contentflow-lib; $env:PYTHONPATH='.'; .\.venv\Scripts\python -m pytest tests -q` | passed (19 passed); full suite 48 passed, 1 failed: `test_csv_extractor.py::test_tsv_delimiter`, pre-existing (also fails on baseline commit 330a383, unrelated) |
+| AC-01 | `test_ac01_crawl_maps_message_to_content`, `test_ac01_acknowledge_success_completes_messages`; worker: `InputSourceWorker._process_pipeline` calls `_acknowledge_batch` (`acknowledge_batch(batch, True)`) in `contentflow-worker/app/worker/source_worker.py` | `cd contentflow-lib; $env:PYTHONPATH='.'; .\.venv\Scripts\python -m pytest tests/test_azure_service_bus_connector.py tests/test_azure_service_bus_input.py tests/test_azure_service_bus_output_executor.py -q`; `python -m py_compile contentflow-worker/app/worker/source_worker.py` | passed (19 passed at run 1; 25 passed after the final fixes); py_compile exit 0 |
+| AC-02 | `test_ac02_acknowledge_failure_abandons_messages`, `test_ac02_end_crawl_abandons_pending_messages`; worker: `_process_pipeline` (`acknowledge_batch(batch, False, str(e))` on task-creation failure; `_end_crawl` in `finally`) in `source_worker.py` | same as AC-01 | passed (19 passed at run 1; 25 passed after the final fixes); py_compile exit 0 |
+| AC-03 | `test_ac03_invalid_json_is_dead_lettered`, `test_ac03_disallowed_blob_account_is_dead_lettered` | same as AC-01 | passed (19 passed at run 1; 25 passed after the final fixes) |
+| AC-04 | `test_ac04_blob_reference_url_maps_identifier`, `test_ac04_blob_reference_object_maps_identifier` | same as AC-01 | passed (19 passed at run 1; 25 passed after the final fixes) |
+| AC-05 | `test_ac05_topic_subscription_receiver` | same as AC-01 | passed (19 passed at run 1; 25 passed after the final fixes) |
+| AC-06 | `test_ac06_empty_source_yields_nothing` | same as AC-01 | passed (19 passed at run 1; 25 passed after the final fixes) |
+| AC-07 | `test_ac07_process_input_peeks_without_settling` | same as AC-01 | passed (19 passed at run 1; 25 passed after the final fixes) |
+| AC-08 | `test_ac08_json_message`, `test_ac08_cloudevents_message`, `test_ac08_message_properties_and_summary` | same as AC-01 | passed (19 passed at run 1; 25 passed after the final fixes) |
+| AC-09 | `test_ac09_send_error_recorded_and_raised` | same as AC-01 | passed (19 passed at run 1; 25 passed after the final fixes) |
+| AC-10 | `test_ac10_namespace_normalization_and_env_substitution`, `test_ac10_credential_validation`, `test_ac10_catalog_entries_load` | same as AC-01 | passed (19 passed at run 1; 25 passed after the final fixes) |
+| AC-17 | `test_ac17_input_executor_hooks_are_noop`; full library suite | same as AC-01; `cd contentflow-lib; $env:PYTHONPATH='.'; .\.venv\Scripts\python -m pytest tests -q` | passed (19 passed at run 1; 25 passed after the final fixes); full suite 48 passed, 1 failed: `test_csv_extractor.py::test_tsv_delimiter`, pre-existing (also fails on baseline commit 330a383, unrelated) |
 | AC-11 | Static verification: `enableServiceBus` has no default and maps to `${ENABLE_SERVICE_BUS}`; `serviceBus` module `if (enableServiceBus)`; env vars and outputs empty when false. Deployment behavior to be confirmed in the integration-test session | `az bicep build --file infra/bicep/main.bicep --stdout > $null`; compiled ARM inspected (`serviceBus` condition `[parameters('enableServiceBus')]`); `main.parameters.json` parsed with `ConvertFrom-Json` | build exit 0; JSON valid |
-| AC-12 | Static: basic mode creates Standard namespace with public network access, two queues, `disableLocalAuth`, TLS 1.2, Data Sender/Receiver roles for the identity (and deployer), no private endpoint, no DNS zone group, env vars on API and worker | `az bicep build --file infra/bicep/modules/service-bus.bicep --stdout > $null`; `az bicep build --file infra/bicep/main.bicep --stdout > $null`; `az bicep lint --file infra/bicep/main.bicep` | module build exit 0; main build exit 0; lint exit 0, no new warnings vs baseline (same 7 upstream warnings) |
+| AC-12 | Static: basic mode creates Standard namespace with public network access, two queues, `disableLocalAuth`, TLS 1.2, Data Sender/Receiver roles for the identity (and deployer), no private endpoint, no DNS zone group, env vars on API and worker | `az bicep build --file infra/bicep/modules/service-bus.bicep --stdout > $null`; `az bicep build --file infra/bicep/main.bicep --stdout > $null`; `az bicep lint --file infra/bicep/main.bicep` | module build exit 0; main build exit 0; lint exit 0, no new warnings vs `upstream/main` (8 upstream warnings at final validation) |
 | AC-13 | Static: ailz-integrated mode creates a Premium namespace, public network access Disabled, private endpoint `<name>-pe` on `namespace` in the PE subnet, and DNS zone group registered by `serviceBusDnsZoneGroup` in the existing zone | same as AC-12 | same as AC-12 |
 | AC-14 | Static review of fail expressions: SKU not Premium in AILZ and a missing `EXISTING_SERVICE_BUS_PRIVATE_DNS_ZONE_ID` compile to `if(enableServiceBus, if(cond, fail('...'), value), value)`, evaluated only when enabled; the DNS check is referenced by the namespace module subnet input so it runs before deployment. Deployment check (error message at provisioning) to be confirmed in the integration-test session | `az bicep build --file infra/bicep/main.bicep --stdout` and inspection of variables `serviceBusValidatedSkuName`, `serviceBusPrivateDnsZoneId` | build exit 0 |
 | AC-15 | `get-ailz-resources.sh` discovers `privatelink.servicebus.windows.net` into `EXISTING_SERVICE_BUS_PRIVATE_DNS_ZONE_ID` (also set by `--auto-set`) | `bash -n infra/scripts/get-ailz-resources.sh` (Git Bash; WSL bash has no distro); also on an LF-normalized copy | exit 0 (both) |
@@ -221,10 +221,10 @@ None.
 
 **Final validation (T019, conductor, on the committed branch):** targeted tests 19 passed; library suite 48 passed, 1 failed (`tests/test_csv_extractor.py::test_tsv_delimiter`, pre-existing on baseline `330a383`); `ExecutorRegistry.load_default_catalog()` loads 39 executors including `azure_service_bus_input` and `azure_service_bus_output`; worker `py_compile` exit 0; `az bicep build` exit 0; `az bicep lint` 8 warnings, identical to `upstream/main` (none new); `bash -n` exit 0; Terraform `fmt -check`, `init -backend=false`, `validate` exit 0; engagement-term search over the tree and the branch history: no matches; `git status` clean. Environment checks (`azd up` in both modes, send/receive smoke tests) are deferred to the integration-test session.
 
-**Revision 2 evidence (T020–T025, conductor rerun):** AC-04 now asserts `source_type == "azure_blob"`, `source_name == <account>`, container, path, and `data["service_bus"]["source"]` (`test_ac04_blob_reference_url_maps_identifier`, `test_ac04_blob_reference_object_maps_identifier`); AC-03 adds `test_ac03_blob_reference_requires_allowed_account`, `test_ac03_blob_reference_validation_rules`, `test_ac03_mapping_error_is_dead_lettered`; AC-01 adds `test_ac01_complete_failure_is_contained`; AC-08 adds `test_ac08_connector_released_after_run`. Library suite: 53 passed, 1 failed (pre-existing `test_tsv_delimiter`); catalog 39 executors. Infrastructure: `az bicep build` exit 0; lint 8 warnings, all upstream; Terraform `fmt -check`, `init -backend=false`, `validate` exit 0; `.terraform.lock.hcl` ignored by `infra/terraform/.gitignore`. The worker acknowledgement path (FR-006) has no automated test because `contentflow-worker` has no test suite (constitution VII forbids introducing a new test type); it is verified by code review and is part of the integration-test session.
+**Revision 2 evidence (T020–T025, conductor rerun):** AC-04 now asserts `source_type == "azure_blob"`, `source_name == <account>`, container, path, and `data["service_bus"]["source"]` (`test_ac04_blob_reference_url_maps_identifier`, `test_ac04_blob_reference_object_maps_identifier`); AC-03 adds `test_ac03_blob_reference_requires_allowed_account`, `test_ac03_blob_reference_validation_rules`, `test_ac03_mapping_error_is_dead_lettered`; AC-01 adds `test_ac01_complete_failure_is_contained`; AC-08 adds `test_ac08_connector_released_after_run`. Library suite: 54 passed, 1 failed (pre-existing `test_tsv_delimiter`) after run 6 (`test_ac07_peek_skips_message_that_fails_mapping`); catalog 39 executors. Infrastructure: `az bicep build` exit 0; lint 8 warnings, all upstream; Terraform `fmt -check`, `init -backend=false`, `validate` exit 0; `.terraform.lock.hcl` ignored by `infra/terraform/.gitignore`. The worker acknowledgement path (FR-006) has no automated test because `contentflow-worker` has no test suite (constitution VII forbids introducing a new test type); it is verified by code review and is part of the integration-test session.
 
 ## 14. Completion notes
 
-- **Memory entry:** —
-- **Commits / PR:** —
-- **Follow-ups:** —
+- **Memory entry:** `.github/.memory.md` milestone "Work item done" (2026-11-10)
+- **Commits / PR:** `2826589` (library and worker), `38f1e28` (infrastructure), `28dfdd3` (documentation and sample), `3d9a68f` (plan revision 2), `27fce4f` (pre-review fixes), and the closing commit with the pre-review analysis; branch `feat/SPEC-20261110-mariofonteles-servicebus-connector`; PR not opened
+- **Follow-ups:** T001a `uv.lock` refresh when PyPI is reachable; integration testing in an isolated subscription (`azd up` in basic and AI Landing Zone modes, send/receive and claim-check smoke tests, fail-fast messages, Terraform `plan`); owner confirmation of the inferred defaults at code review

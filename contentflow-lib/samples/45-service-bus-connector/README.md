@@ -97,7 +97,7 @@ Use `batch_size: 1` (the default) so each message becomes its own execution.
 
 **Delivery is at-least-once.** If completing a message fails after the hand-off (lock lost, connection error), Service Bus redelivers it and it is processed again. Make consumers idempotent by message ID.
 
-**Polling interval.** The worker reads `polling_interval_seconds` from the saved pipeline when it first schedules it. If the setting is absent it uses the worker's `DEFAULT_POLLING_INTERVAL_SECONDS` (300 seconds by default), not the catalog default, so set it explicitly. Only pipelines attached to a vault are polled, and the scheduler's check interval (`SCHEDULER_SLEEP_INTERVAL_SECONDS`, 5 seconds by default) is the lower bound.
+**Polling interval.** The worker reads `polling_interval_seconds` from the saved pipeline when it first schedules it. If the setting is absent it uses the worker's `DEFAULT_POLLING_INTERVAL_SECONDS` (60 seconds when the deployment sets it in App Configuration, as the basic-mode post-provision hook does, otherwise the code default of 300), not the catalog default, so set it explicitly. Only pipelines attached to a vault are polled, and the scheduler's check interval (`SCHEDULER_SLEEP_INTERVAL_SECONDS`, 5 seconds by default) is the lower bound.
 
 ## Key Concepts
 

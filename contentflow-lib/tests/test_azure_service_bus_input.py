@@ -477,3 +477,29 @@ async def test_ac07_process_input_peeks_without_settling():
     receiver.dead_letter_message.assert_not_awaited()
     receiver.close.assert_awaited_once()
     executor.connector.cleanup.assert_awaited_once()
+
+
+async def test_ac07_peek_skips_message_that_fails_mapping():
+    """A peeked message whose mapping raises is skipped; the others are returned and nothing is settled."""
+    broken = _json_message({"a": 1}, message_id="broken")
+    fine = _json_message({"a": 2}, message_id="fine")
+    receiver = _make_receiver(peeked=[broken, fine])
+    executor = _make_executor(receiver, batch_size=5)
+
+    original = executor._map_message
+
+    def flaky(message):
+        if message is broken:
+            raise LookupError("secret body content")
+        return original(message)
+
+    executor._map_message = flaky
+
+    contents = await executor.process_input([], MagicMock())
+
+    assert [c.id.unique_id for c in contents] == ["fine"]
+    receiver.complete_message.assert_not_awaited()
+    receiver.abandon_message.assert_not_awaited()
+    receiver.dead_letter_message.assert_not_awaited()
+    receiver.close.assert_awaited_once()
+    executor.connector.cleanup.assert_awaited_once()

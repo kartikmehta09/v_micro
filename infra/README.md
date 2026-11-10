@@ -596,7 +596,7 @@ executors:
       entity_name: "${SERVICE_BUS_OUTPUT_QUEUE_NAME}"
 ```
 
-The azd outputs `SERVICE_BUS_ENABLED`, `SERVICE_BUS_NAMESPACE_NAME`, `SERVICE_BUS_FULLY_QUALIFIED_NAMESPACE`, `SERVICE_BUS_INPUT_QUEUE_NAME`, and `SERVICE_BUS_OUTPUT_QUEUE_NAME` are written to the azd environment (empty strings when disabled). No secret or connection string is output. A working pipeline example is in `contentflow-lib/samples/45-service-bus-connector/`.
+The azd outputs `SERVICE_BUS_ENABLED`, `SERVICE_BUS_NAMESPACE_NAME`, `SERVICE_BUS_FULLY_QUALIFIED_NAMESPACE`, `SERVICE_BUS_INPUT_QUEUE_NAME`, and `SERVICE_BUS_OUTPUT_QUEUE_NAME` are written to the azd environment (when the connector is disabled, `SERVICE_BUS_ENABLED` is `false` and the other outputs are empty strings). No secret or connection string is output. A working pipeline example is in `contentflow-lib/samples/45-service-bus-connector/`.
 
 ### Message producers and consumers
 
@@ -611,7 +611,7 @@ Delivery is at-least-once. A message is completed only after its processing task
 
 ### Polling interval
 
-The worker reads `polling_interval_seconds` from the saved pipeline when it first schedules it. If the setting is absent, it uses the worker's `DEFAULT_POLLING_INTERVAL_SECONDS` (300 seconds by default), not the catalog default. Only pipelines attached to a vault are polled. The scheduler checks for ready pipelines every `SCHEDULER_SLEEP_INTERVAL_SECONDS` (5 seconds by default), which is the lower bound of the effective interval. Each polling cycle receives up to `max_results` messages (default 100) before the next wait.
+The worker reads `polling_interval_seconds` from the saved pipeline when it first schedules it. If the setting is absent, it uses the worker's `DEFAULT_POLLING_INTERVAL_SECONDS` (60 seconds when the deployment sets `contentflow.worker.DEFAULT_POLLING_INTERVAL_SECONDS` in App Configuration, as the basic-mode post-provision hook does, otherwise the code default of 300), not the catalog default. Only pipelines attached to a vault are polled. The scheduler checks for ready pipelines every `SCHEDULER_SLEEP_INTERVAL_SECONDS` (5 seconds by default), which is the lower bound of the effective interval. Each polling cycle receives up to `max_results` messages (default 100) before the next wait.
 
 ### Disable it later
 
