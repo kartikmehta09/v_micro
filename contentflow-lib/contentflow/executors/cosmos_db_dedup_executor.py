@@ -141,6 +141,14 @@ class CosmosDBDedupExecutor(ParallelExecutor):
     token, so a retried write could not recognise its own earlier write).
 
     Raw key values are never logged or raised, and are stored only with ``store_key_values``.
+
+    Key matching is type-insensitive, by design: each key value is rendered to its canonical
+    string form before hashing (strings as they are; other types as canonical JSON), so ``123``
+    and ``"123"``, or ``true`` and ``"true"``, produce the same key.  Different key *tuples*
+    never collide (values are escaped before they are joined).
+
+    With a ``partition_key_path`` other than ``/id``, results also carry ``partition_key`` (the
+    value ``complete`` uses); an ``error`` result carries it only when it is known.
     """
 
     def __init__(
@@ -336,12 +344,18 @@ class CosmosDBDedupExecutor(ParallelExecutor):
         start = datetime.now()
         state: Dict[str, Any] = {"key_hash": ""}
 
+        failure: Optional[Exception] = None
         try:
             result = await asyncio.wait_for(
                 self._execute(connector, content, state), timeout=self.timeout_secs
             )
         except Exception as exc:
-            return self._handle_failure(content, start, state, exc)
+            failure = exc
+
+        if failure is not None:
+            # Handled outside the except block: an error raised there would keep the original
+            # error (and its message) reachable through __context__.
+            return self._handle_failure(content, start, state, failure)
 
         if result is None:
             return content  # not applicable to this item: passes through unchanged
@@ -363,7 +377,12 @@ class CosmosDBDedupExecutor(ParallelExecutor):
         state: Dict[str, Any],
         exc: Exception,
     ) -> Content:
-        """Raise a sanitized error, or (with ``continue_on_error``) mark the item ``error``."""
+        """
+        Raise a sanitized error, or (with ``continue_on_error``) mark the item ``error``.
+
+        Must be called outside the ``except`` block that caught ``exc``, so the raised
+        ``DedupStoreError`` has neither ``__cause__`` nor ``__context__``.
+        """
         if isinstance(exc, MissingKeyError):
             reason, detail = "missing_key", str(exc)
         else:
@@ -377,13 +396,16 @@ class CosmosDBDedupExecutor(ParallelExecutor):
             logger.error(f"[{self.id}] {self.operation} failed: reason={reason} {detail}")
             if isinstance(exc, MissingKeyError):
                 raise exc
-            raise DedupStoreError(detail) from None
+            raise DedupStoreError(detail)
 
-        content.data[self.output_field] = {
+        error_result: Dict[str, Any] = {
             "status": RESULT_ERROR,
             "reason": reason,
             "key_hash": state["key_hash"],
         }
+        if self.partition_key_path != "/id" and state.get("partition_key") is not None:
+            error_result["partition_key"] = state["partition_key"]   # known: the key (claim) or the claim result (complete)
+        content.data[self.output_field] = error_result
         logger.warning(
             f"[{self.id}] {self.operation}: status={RESULT_ERROR} reason={reason} {detail} "
             f"key_hash={state['key_hash'][:16]}"
@@ -426,7 +448,13 @@ class CosmosDBDedupExecutor(ParallelExecutor):
 
     @staticmethod
     def _normalize_value(value: Any) -> str:
-        """Strings as they are; other types as canonical JSON."""
+        """
+        Render a key value to its canonical string form: strings as they are, other types as
+        canonical JSON.
+
+        Matching is type-insensitive by design: ``123`` and ``"123"`` (or ``true`` and ``"true"``)
+        render to the same string and therefore produce the same key.
+        """
         if isinstance(value, str):
             return value
         return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
@@ -615,6 +643,7 @@ class CosmosDBDedupExecutor(ParallelExecutor):
         key_hash, key_values = self._build_key(content)
         state["key_hash"] = key_hash
         partition_key = self._partition_value(key_hash, key_values)
+        state["partition_key"] = partition_key
         now = self._utcnow()
 
         def result(status: str, reason: str) -> Dict[str, Any]:
@@ -683,6 +712,7 @@ class CosmosDBDedupExecutor(ParallelExecutor):
             partition_key = current.get("partition_key")
             if partition_key is None:
                 raise MissingKeyError(f"{self.output_field}.partition_key")
+        state["partition_key"] = partition_key
         now = self._utcnow()
 
         def result(reason: str) -> Dict[str, Any]:
@@ -719,13 +749,18 @@ class CosmosDBDedupExecutor(ParallelExecutor):
         try:
             await connector.create_item(body)
         except cosmos_exceptions.CosmosResourceExistsError:
-            existing = await connector.point_read(key_hash, partition_key)
-            existing_status = existing.get("status") if isinstance(existing, dict) else None
+            # The read only feeds the warning: if it fails, the item still completes (the other
+            # run's record is left as is either way).
+            existing_status = "unknown"
+            try:
+                existing = await connector.point_read(key_hash, partition_key)
+                if isinstance(existing, dict) and existing.get("status") in (STATUS_IN_PROGRESS, STATUS_COMPLETED):
+                    existing_status = existing["status"]
+            except Exception:
+                pass
             logger.warning(
                 f"[{self.id}] complete: reason=completion_conflict key_hash={key_hash[:16]} — a record "
-                f"was created by another run in the meantime (status="
-                f"{existing_status if existing_status in (STATUS_IN_PROGRESS, STATUS_COMPLETED) else 'unknown'}); "
-                f"left unchanged"
+                f"was created by another run in the meantime (status={existing_status}); left unchanged"
             )
             return result("completion_conflict")
 

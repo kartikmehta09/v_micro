@@ -4,7 +4,7 @@
 **Inputs:** repository owner request of 2026-11-16 (generic executor that makes an external side effect happen once per business key using a claim with a lease and a completion marker in an Azure Cosmos DB for NoSQL container) · **Backlog links:** none
 **Context packs:** none
 **Authority:** Once `Ready`, this spec is the only authoritative definition of the work item.
-**Status:** Ready — approved by the repository owner's delegate (conductor) on 2026-11-16 under the autonomous-execution instruction (DEC-20261116-mariofonteles-scenario-b-autonomous) · **Supersedes:** none · **Owner:** mariofonteles · **Created:** 2026-11-16 · **Last updated:** 2026-11-16 (revision 2: pre-implementation analysis findings F02–F18 applied)
+**Status:** Ready — approved by the repository owner's delegate (conductor) on 2026-11-16 under the autonomous-execution instruction (DEC-20261116-mariofonteles-scenario-b-autonomous) · **Supersedes:** none · **Owner:** mariofonteles · **Created:** 2026-11-16 · **Last updated:** 2026-11-16 (revision 2: pre-implementation analysis findings F02–F18 applied; pre-review clarifications P2, P4–P6 recorded in section 9)
 **Constitution:** 1.0.0 (ratified, provisional)
 
 ---
@@ -107,9 +107,10 @@ The builder chooses whether duplicates stay in the output marked (default) or ar
 - **Record expired by time to live:** the key can be claimed again; `ttl_seconds` must be greater than `lease_seconds` and should exceed the longest redelivery window → AC-01, AC-17.
 - **Record unreadable after a conflict** (deleted by time to live, or a read that does not yet see the write): read twice, then `duplicate` (`conflict_unreadable`); no side effect in this delivery → AC-26.
 - **Takeover target deleted before the replace:** the create is retried once → AC-24.
-- **Completion finds a fresh claim by another run:** the record is left as is and a warning is logged → AC-25.
+- **Completion finds a fresh claim by another run:** the record is left as is and a warning is logged → AC-25. The read that feeds the warning is best effort: if it fails, the warning shows status `unknown` and the item still completes with reason `completion_conflict` → AC-25.
 - **Same key twice in one batch:** one create wins; the other item is `duplicate` (`in_progress`) → AC-02.
 - **Key values containing the separator, or non-string values:** values are escaped and normalized so different key tuples never produce the same key string → AC-09.
+- **Key matching is type-insensitive (by design):** each key value is rendered to its canonical string form before hashing (strings as they are; other types as canonical JSON), so `123` and `"123"`, or `true` and `"true"`, produce the same key. Use `key_prefix` and field choice, not value types, to keep different business keys apart → AC-09.
 - **Executor condition not met:** the item passes untouched, without a result → AC-07, AC-23.
 - **Store failure during complete:** raised by default (the side effect already happened; the record stays `in_progress` until its lease expires) → AC-13, AC-14.
 
@@ -200,6 +201,13 @@ The builder chooses whether duplicates stay in the output marked (default) or ar
 - F11: repository name search with a case-insensitive search over the worktree, run by the conductor → AC-22.
 - F12: guarded SDK imports; dependency statement corrected → section 8.
 - F13: all dropped → empty list; pipeline result falls back to the input → AC-30. F14: invalid record fields → `store_error` → AC-29. F15: `ttl_seconds` 0 or > `lease_seconds`; no `ttl` written when 0 → AC-16, AC-17. F16: queue client path corrected → section 2. F17: write retries stay off → section 2, FR-009.
+
+### Session 2026-11-16 — pre-review clarifications (conductor, resolved; no behavior change to an acceptance criterion)
+
+- P2: the read after a completion conflict only feeds the warning; if it fails the item still completes (`completion_conflict`, warning status `unknown`) → AC-25.
+- P4: a sanitized error carries no original error at all: neither `__cause__` nor `__context__` (it is raised outside the handler that caught the original) → FR-010, AC-13, AC-21.
+- P5: key matching is type-insensitive by design (values are rendered to their canonical string form: `123` and `"123"`, `true` and `"true"`, give the same key) → section 4 edge cases, AC-09.
+- P6: an `error` result carries `partition_key` (when `partition_key_path` is not `/id`) when the value is known: always for a store error in `claim` (the key was built) and in `complete` (taken from the claim result); not for `missing_key` → FR-006, AC-14.
 
 ## 10. Spec Change Requests
 

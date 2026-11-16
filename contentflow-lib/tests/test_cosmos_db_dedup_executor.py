@@ -513,6 +513,10 @@ def test_ac09_separator_and_non_string_values_are_escaped_and_normalized():
     assert digest(123, True) == sha("123|true")
     assert digest({"z": 1, "a": [1, 2]}, "x") == sha('{"a":[1,2],"z":1}|x')
     assert digest(123, "x") == digest("123", "x")
+    # Key matching is type-insensitive by design: values are rendered to their canonical string form.
+    assert digest(True, "x") == digest("true", "x") == sha("true|x")
+    assert digest(1.5, "x") == digest("1.5", "x")
+    assert digest(False, "x") != digest("true", "x")
 
 
 async def test_ac10_raw_key_values_stored_only_when_enabled():
@@ -562,7 +566,7 @@ async def test_ac13_store_error_raises_sanitized_by_default():
 
     error = excinfo.value
     assert str(error) == "CosmosHttpResponseError status=503"
-    assert error.__cause__ is None and error.__suppress_context__ is True
+    assert error.__context__ is None and error.__cause__ is None   # the original error is not attached at all
     assert "SENTINEL" not in str(error) + repr(error)
     assert "dedup" not in content.data          # no claimed result produced
     assert store.closed is True and store.items == {}
@@ -576,6 +580,7 @@ async def test_ac13_unexpected_store_failure_is_sanitized_too():
         await _run(_executor(store), _incident("INC-1"))
 
     assert str(excinfo.value) == "RuntimeError status=None"
+    assert excinfo.value.__context__ is None and excinfo.value.__cause__ is None
 
 
 @pytest.mark.parametrize(
@@ -867,6 +872,41 @@ async def test_ac25_complete_create_conflict_only_warns(caplog):
     assert any("completion_conflict" in message for message in _warnings(caplog))
 
 
+async def test_ac25_failing_read_in_conflict_path_does_not_fail_the_item(caplog):
+    """The read after a completion conflict only feeds a warning: if it fails, the item still completes."""
+    store = FakeStore()
+    key_hash = _key_hash("INC-1")
+
+    def another_run_claims(s: FakeStore):
+        s.seed(
+            key_hash,
+            status="in_progress",
+            claimed_at=NOW.isoformat(),
+            lease_expires_at=(NOW + timedelta(seconds=LEASE)).isoformat(),
+            completed_at=None,
+            attempt=2,
+        )
+
+    store.before("create_item", another_run_claims)
+    # 1st read (record missing) proceeds; the read after the conflict fails.
+    store.queue_error(
+        "point_read",
+        None,
+        cosmos_exceptions.CosmosHttpResponseError(status_code=500, message="ERRSENTINEL-message"),
+    )
+    item = _claimed_item("INC-1")
+
+    with caplog.at_level(logging.WARNING, logger="contentflow.executors.cosmos_db_dedup_executor"):
+        out = await _run(_complete_executor(store), item)       # default settings: store errors would raise
+
+    assert _result(out) == {"status": "completed", "reason": "completion_conflict", "key_hash": key_hash}
+    assert [op[0] for op in _store_ops(store)] == ["point_read", "create_item", "point_read"]
+    assert store.items[key_hash]["status"] == "in_progress"      # the other run's record is left as is
+    assert out.executor_logs[-1].status == "completed"
+    assert any("completion_conflict" in m and "status=unknown" in m for m in _warnings(caplog))
+    assert "ERRSENTINEL" not in caplog.text
+
+
 # ---------------------------------------------------------------------------
 # Scenario 3 - takeover of expired claims
 # ---------------------------------------------------------------------------
@@ -1111,6 +1151,45 @@ async def test_ac14_store_error_on_complete_raises_by_default():
 
     assert str(excinfo.value) == "CosmosHttpResponseError status=500"
 
+
+async def test_ac14_error_result_carries_partition_key_when_known():
+    # claim: the partition value is known once the key is built, so a store error result carries it
+    store = FakeStore()
+    store.queue_error(
+        "create_item",
+        cosmos_exceptions.CosmosHttpResponseError(status_code=503, message="ERRSENTINEL-message"),
+    )
+    out = await _run(
+        _executor(store, continue_on_error=True, **_site_settings()), _site_incident("INC-1", "S1")
+    )
+    assert _result(out) == {
+        "status": "error", "reason": "store_error", "key_hash": _key_hash("INC-1", "S1"), "partition_key": "S1",
+    }
+
+    # complete: the partition value comes from the claim result
+    store = FakeStore()
+    store.queue_error(
+        "point_read",
+        cosmos_exceptions.CosmosHttpResponseError(status_code=500, message="ERRSENTINEL-message"),
+    )
+    out = await _run(
+        _complete_executor(store, partition_key_path="/siteCode", continue_on_error=True),
+        _claimed_site_item("INC-1", "S1"),
+    )
+    assert _result(out) == {
+        "status": "error", "reason": "store_error", "key_hash": _key_hash("INC-1", "S1"), "partition_key": "S1",
+    }
+
+    # not known: the key could not be built (claim), or the claim result has no partition value (complete)
+    out = await _run(
+        _executor(FakeStore(), continue_on_error=True, **_site_settings()),
+        _make_content({"incident": {"id": "INC-1"}}),
+    )
+    assert _result(out) == {"status": "error", "reason": "missing_key", "key_hash": ""}
+
+    # the default partition (/id) never adds the property
+    out = await _run(_executor(FakeStore(), continue_on_error=True), _make_content({}))
+    assert _result(out) == {"status": "error", "reason": "missing_key", "key_hash": ""}
 
 async def test_ac16_ttl_set_only_when_configured():
     key_hash = _key_hash("INC-1")
@@ -1403,8 +1482,7 @@ async def test_ac21_no_raw_values_in_logs_or_errors(caplog):
         rendered = str(error) + repr(error) + "".join(traceback.format_exception(error))
         for sentinel in SENTINELS:
             assert sentinel not in rendered
-        assert error.__cause__ is None
-
+        assert error.__cause__ is None and error.__context__ is None
     for content in items:
         for entry in content.executor_logs:
             for sentinel in SENTINELS:

@@ -57,7 +57,7 @@ Add a generic `cosmos_db_dedup` executor (operations `claim` and `complete`) bac
 |---|---|---|---|---|---|
 | `CosmosNoSQLConnector.create_item(body) -> dict`, `replace_item(item_id, body, etag=None) -> dict` (with `etag`: `match_condition=MatchConditions.IfNotModified`), `upsert_item(body) -> dict` (kept for reuse; not used by the executor); SDK exceptions propagate; no `retry_write` | `contentflow-lib/contentflow/connectors/cosmos_nosql_connector.py` | new methods; `point_read`, `query_items`, `initialize`, `close` unchanged | connector | dedup executor | Yes |
 | Catalog entry `cosmos_db_dedup` (`module_path: contentflow.executors.cosmos_db_dedup_executor`, `class_name: CosmosDBDedupExecutor`, category `control_flow`, version `1.0`) | `contentflow-lib/executor_catalog.yaml` (after `cosmos_db_lookup`) | new | library | API, web, workers | Yes |
-| Result `content.data[output_field] = {"status": "claimed" \| "duplicate" \| "completed" \| "error", "reason": str, "key_hash": str, "partition_key": <value>` (only when `partition_key_path` ≠ `/id`)`}` | executor | new | `claim`/`complete` | downstream conditions, `complete` | Yes |
+| Result `content.data[output_field] = {"status": "claimed" \| "duplicate" \| "completed" \| "error", "reason": str, "key_hash": str, "partition_key": <value>` (only when `partition_key_path` ≠ `/id`; on `error`, only when the value is known)`}` | executor | new | `claim`/`complete` | downstream conditions, `complete` | Yes |
 | Export `CosmosDBDedupExecutor` | `contentflow-lib/contentflow/executors/__init__.py` | new | library | users | Yes |
 
 Reasons: claimed → `new`, `lease_expired_takeover`; duplicate → `in_progress`, `completed`, `concurrent_takeover`, `conflict_unreadable`; completed → `completed`, `missing_item_created`, `completion_conflict`; error → `store_error`, `missing_key`.
@@ -177,38 +177,38 @@ Unit tests with a mocked connector (`AsyncMock`, patched `_create_connector`) or
 
 | Spec item | Test (name) | File | Status |
 |---|---|---|---|
-| AC-01, FR-003, FR-004, SC-003 | `test_ac01_first_claim_creates_in_progress_record` | D | Planned |
-| AC-02, FR-004 | `test_ac02_active_lease_marks_duplicate_in_progress` | D | Planned |
-| AC-03, FR-004 | `test_ac03_completed_record_marks_duplicate` | D | Planned |
-| AC-04, FR-004 | `test_ac04_expired_lease_takeover_increments_attempt` | D | Planned |
-| AC-05, FR-004 | `test_ac05_concurrent_takeover_marks_duplicate` | D | Planned |
-| AC-06, FR-005, SC-003 | `test_ac06_complete_marks_record_completed` | D | Planned |
-| AC-07, FR-005 | `test_ac07_complete_skips_items_not_claimed` | D | Planned |
-| AC-08, FR-005 | `test_ac08_complete_creates_missing_record_with_warning` (asserts `create_item`, never `upsert_item`) | D | Planned |
-| AC-09, FR-002 | `test_ac09_key_hash_is_deterministic_and_escaped` | D | Planned |
-| AC-10, FR-003, SC-002 | `test_ac10_raw_key_values_stored_only_when_enabled` | D | Planned |
-| AC-11, FR-006 | `test_ac11_duplicates_marked_and_condition_filters` (`evaluate_condition`) | D | Planned |
-| AC-12, FR-006 | `test_ac12_drop_removes_duplicates` | D | Planned |
-| AC-13, FR-007, FR-010 | `test_ac13_store_error_raises_sanitized_by_default` (through `process_input`; `__cause__` is None, `__suppress_context__` true) | D | Planned |
-| AC-14, FR-007 | `test_ac14_store_error_continue_marks_error` | D | Planned |
-| AC-15, FR-007 | `test_ac15_missing_key_value` (raise and continue variants) | D | Planned |
-| AC-16, FR-003 | `test_ac16_ttl_set_only_when_configured` (create, takeover and completion drop a read `ttl` when `ttl_seconds` is 0) | D | Planned |
-| AC-17, FR-001, FR-007, FR-008, FR-009 | `test_ac17_invalid_settings_rejected` (parametrized: operation, on_duplicate, credential_type unknown, key without `cosmos_key`, missing `key_fields`, lease ≤ 0, ttl ≤ lease, partition field missing or not in `key_fields`, both error flags false) | D | Planned |
-| AC-18, FR-001, FR-011 | `test_ac18_catalog_entry_and_registry` (`ExecutorRegistry.load_default_catalog()`, schema keys, defaults, `${ENV_VAR}` resolution) | D | Planned |
-| AC-19, FR-009, SC-004 | `test_ac19_connector_write_methods`, `test_ac19_replace_with_etag_uses_if_not_modified` (no `retry_write` passed); existing `tests/test_cosmos_db_lookup_executor.py` unchanged; full suite | C | Planned |
-| AC-20, FR-008 | `test_ac20_custom_partition_key` (claim then complete; result carries `partition_key`) | D | Planned |
-| AC-21, FR-010, SC-002 | `test_ac21_no_raw_values_in_logs_or_errors` (through `process_input`, `debug_mode: true`, sentinels in key and partition values and in store error messages, every outcome; checks `caplog.text` and `str()`/`repr()` of raised errors) | D | Planned |
-| AC-22, FR-011 | Name search (section 6), run by the conductor | — | Planned |
-| AC-23, FR-012 | `test_ac23_complete_skipped_when_side_effect_not_confirmed` (`handle_content` with a mocked context and `condition: "data.notify_result.status == 'sent'"`, result field `failed`; asserts no store call and the item forwarded unchanged; fallback if the `@handler` wrapper blocks direct calls: `evaluate_condition` false plus spy on `process_input`) | D | Planned |
-| AC-24, FR-004 | `test_ac24_takeover_not_found_retries_create_once` | D | Planned |
-| AC-25, FR-005 | `test_ac25_complete_create_conflict_only_warns` (no replace/upsert after the 409) | D | Planned |
-| AC-26, FR-004 | `test_ac26_conflict_then_two_not_found_reads_is_duplicate` | D | Planned |
-| AC-27, FR-013 | `test_ac27_all_items_finish_before_connector_close` (item 1 fails immediately, item 2 awaits an event; asserts `close` awaited after item 2 finished and the first error raised) | D | Planned |
-| AC-28, FR-008 | `test_ac28_complete_missing_partition_value` | D | Planned |
-| AC-29, FR-004 | `test_ac29_invalid_record_fields_are_store_errors` (parametrized: missing status, unknown status, missing or unparsable lease) | D | Planned |
-| AC-30, FR-006 | `test_ac30_drop_all_returns_empty_list` | D | Planned |
-| AC-31, FR-009 | `test_ac31_default_credential_is_managed_identity` (connector settings captured) | D | Planned |
-| SC-001 | AC-01 to AC-06 and AC-23 to AC-26 together | D | Planned |
+| AC-01, FR-003, FR-004, SC-003 | `test_ac01_first_claim_creates_in_progress_record` | D | Pass |
+| AC-02, FR-004 | `test_ac02_active_lease_marks_duplicate_in_progress` | D | Pass |
+| AC-03, FR-004 | `test_ac03_completed_record_marks_duplicate` | D | Pass |
+| AC-04, FR-004 | `test_ac04_expired_lease_takeover_increments_attempt` | D | Pass |
+| AC-05, FR-004 | `test_ac05_concurrent_takeover_marks_duplicate` | D | Pass |
+| AC-06, FR-005, SC-003 | `test_ac06_complete_marks_record_completed` | D | Pass |
+| AC-07, FR-005 | `test_ac07_complete_skips_items_not_claimed` | D | Pass |
+| AC-08, FR-005 | `test_ac08_complete_creates_missing_record_with_warning` (asserts `create_item`, never `upsert_item`) | D | Pass |
+| AC-09, FR-002 | `test_ac09_key_hash_is_deterministic_and_escaped` | D | Pass |
+| AC-10, FR-003, SC-002 | `test_ac10_raw_key_values_stored_only_when_enabled` | D | Pass |
+| AC-11, FR-006 | `test_ac11_duplicates_marked_and_condition_filters` (`evaluate_condition`) | D | Pass |
+| AC-12, FR-006 | `test_ac12_drop_removes_duplicates` | D | Pass |
+| AC-13, FR-007, FR-010 | `test_ac13_store_error_raises_sanitized_by_default` (through `process_input`; `__cause__` and `__context__` are None) | D | Pass |
+| AC-14, FR-007 | `test_ac14_store_error_continue_marks_error` (an error result carries `partition_key` when known: `test_ac14_error_result_carries_partition_key_when_known`) | D | Pass |
+| AC-15, FR-007 | `test_ac15_missing_key_value` (raise and continue variants) | D | Pass |
+| AC-16, FR-003 | `test_ac16_ttl_set_only_when_configured` (create, takeover and completion drop a read `ttl` when `ttl_seconds` is 0) | D | Pass |
+| AC-17, FR-001, FR-007, FR-008, FR-009 | `test_ac17_invalid_settings_rejected` (parametrized: operation, on_duplicate, credential_type unknown, key without `cosmos_key`, missing `key_fields`, lease ≤ 0, ttl ≤ lease, partition field missing or not in `key_fields`, both error flags false) | D | Pass |
+| AC-18, FR-001, FR-011 | `test_ac18_catalog_entry_and_registry` (`ExecutorRegistry.load_default_catalog()`, schema keys, defaults, `${ENV_VAR}` resolution) | D | Pass |
+| AC-19, FR-009, SC-004 | `test_ac19_connector_write_methods`, `test_ac19_replace_with_etag_uses_if_not_modified` (no `retry_write` passed); existing `tests/test_cosmos_db_lookup_executor.py` unchanged; full suite | C | Pass |
+| AC-20, FR-008 | `test_ac20_custom_partition_key` (claim then complete; result carries `partition_key`) | D | Pass |
+| AC-21, FR-010, SC-002 | `test_ac21_no_raw_values_in_logs_or_errors` (through `process_input`, `debug_mode: true`, sentinels in key and partition values and in store error messages, every outcome; checks `caplog.text` and `str()`/`repr()` of raised errors) | D | Pass |
+| AC-22, FR-011 | Name search (section 6), run by the conductor | — | Pass (conductor name search, 2026-11-16: 0 hits) |
+| AC-23, FR-012 | `test_ac23_complete_skipped_when_side_effect_not_confirmed` (`handle_content` with a mocked context and `condition: "data.notify_result.status == 'sent'"`, result field `failed`; asserts no store call and the item forwarded unchanged; fallback if the `@handler` wrapper blocks direct calls: `evaluate_condition` false plus spy on `process_input`) | D | Pass |
+| AC-24, FR-004 | `test_ac24_takeover_not_found_retries_create_once` | D | Pass |
+| AC-25, FR-005 | `test_ac25_complete_create_conflict_only_warns` (no replace/upsert after the 409; a failing read there does not fail the item: `test_ac25_failing_read_in_conflict_path_does_not_fail_the_item`) | D | Pass |
+| AC-26, FR-004 | `test_ac26_conflict_then_two_not_found_reads_is_duplicate` | D | Pass |
+| AC-27, FR-013 | `test_ac27_all_items_finish_before_connector_close` (item 1 fails immediately, item 2 awaits an event; asserts `close` awaited after item 2 finished and the first error raised) | D | Pass |
+| AC-28, FR-008 | `test_ac28_complete_missing_partition_value` | D | Pass |
+| AC-29, FR-004 | `test_ac29_invalid_record_fields_are_store_errors` (parametrized: missing status, unknown status, missing or unparsable lease) | D | Pass |
+| AC-30, FR-006 | `test_ac30_drop_all_returns_empty_list` | D | Pass |
+| AC-31, FR-009 | `test_ac31_default_credential_is_managed_identity` (connector settings captured) | D | Pass |
+| SC-001 | AC-01 to AC-06 and AC-23 to AC-26 together | D | Pass |
 
 ## 6. Validation plan
 
@@ -275,29 +275,31 @@ Filled by the implementation runs: **Run A** (Phases 1–3) and **Run B** (Phase
 | AC-06 | `test_ac06_complete_marks_record_completed` (D; also SC-003: one read and one write; completion marker permanent) | T, F | Pass |
 | AC-07 | `test_ac07_complete_skips_items_not_claimed` (D) | T, F | Pass |
 | AC-08 | `test_ac08_complete_creates_missing_record_with_warning`, `test_ac08_record_deleted_between_read_and_replace_is_created` (D) | T, F | Pass |
-| AC-09 | `test_ac09_key_hash_is_deterministic_and_escaped`, `test_ac09_separator_and_non_string_values_are_escaped_and_normalized` (D) | T, F | Pass |
+| AC-09 | `test_ac09_key_hash_is_deterministic_and_escaped`, `test_ac09_separator_and_non_string_values_are_escaped_and_normalized` (D; also documents that key matching is type-insensitive: `123` = `"123"`, `true` = `"true"`) | T, F | Pass |
 | AC-10 | `test_ac10_raw_key_values_stored_only_when_enabled`, `test_ac10_takeover_respects_store_key_values` (D) | T, F | Pass |
 | AC-11 | `test_ac11_duplicates_marked_and_condition_filters` (D) | T, F | Pass |
 | AC-12 | `test_ac12_drop_removes_duplicates`, `test_ac12_drop_keeps_error_results` (D) | T, F | Pass |
-| AC-14 | `test_ac14_store_error_continue_marks_error` (D; 2 flag variants; `failed` executor log entry with error type and status code only), `test_ac14_store_error_on_complete_continue_marks_error`, `test_ac14_store_error_on_complete_raises_by_default` | T, F | Pass |
+| AC-14 | `test_ac14_store_error_continue_marks_error` (D; 2 flag variants; `failed` executor log entry with error type and status code only), `test_ac14_store_error_on_complete_continue_marks_error`, `test_ac14_store_error_on_complete_raises_by_default`, `test_ac14_error_result_carries_partition_key_when_known` (known partition value in `error` results) | T, F | Pass |
 | AC-16 | `test_ac16_ttl_set_only_when_configured` (D; create, takeover, complete, complete-creates; a read `ttl` is dropped when `ttl_seconds` is 0) | T, F | Pass |
 | AC-20 | `test_ac20_custom_partition_key`, `test_ac20_partition_key_on_takeover_and_missing_record`, `test_ac20_non_string_partition_value` (D) | T, F | Pass |
 | AC-21 | `test_ac21_no_raw_values_in_logs_or_errors` (D; 19 runs covering all 13 claim, complete, and error outcomes, `debug_mode: true`, sentinels in key and partition values, store error messages, and the account key; checks logs, raised errors with traceback, and executor log entries; a deliberate leak was confirmed to fail it) | T, F | Pass |
 | AC-28 | `test_ac28_complete_missing_partition_value` (D; absent and null, raise and `continue_on_error`) | T, F | Pass |
 | AC-30 | `test_ac30_drop_all_returns_empty_list` (D; list, single item, and `handle_content` forwarding `[]`) | T, F | Pass |
-| AC-13 | `test_ac13_store_error_raises_sanitized_by_default`, `test_ac13_unexpected_store_failure_is_sanitized_too` (D) | T, F | Pass |
+| AC-13 | `test_ac13_store_error_raises_sanitized_by_default`, `test_ac13_unexpected_store_failure_is_sanitized_too` (D; the raised error has `__cause__` and `__context__` both `None`) | T, F | Pass |
 | AC-15 | `test_ac15_missing_key_value` (D; 5 variants, raise and `continue_on_error`) | T, F | Pass |
 | AC-17 | `test_ac17_invalid_settings_rejected` (D; 20 variants), `test_ac17_valid_settings_create_executor`, `test_ac17_both_error_flags_false_names_both_settings`, `test_ac17_error_flag_defaults_are_safe` | T, F | Pass |
 | AC-18 | `test_ac18_catalog_entry_and_registry` (D; schema keys = plan settings = settings read by the code, defaults, `${ENV_VAR}` resolved, created by type), `test_ac18_executor_exported_from_package` | T, F | Pass; catalog check prints `True` |
 | AC-19 | `test_ac19_connector_write_methods`, `test_ac19_replace_with_etag_uses_if_not_modified`, `test_ac19_write_errors_propagate_unchanged` (C); existing `tests/test_cosmos_db_lookup_executor.py` (17 tests, unchanged) | T, F | Pass |
-| AC-22 | Name search by the conductor | — | Conductor (T014) |
+| AC-22 | Conductor name search over the worktree with the external list, 2026-11-16: 0 hits (T014) | — | Pass |
 | AC-23 | `test_ac23_complete_skipped_when_side_effect_not_confirmed` (D; through `handle_content`, with a positive control) | T, F | Pass |
-| AC-25 | `test_ac25_complete_create_conflict_only_warns` (D) | T, F | Pass |
+| AC-25 | `test_ac25_complete_create_conflict_only_warns`, `test_ac25_failing_read_in_conflict_path_does_not_fail_the_item` (D) | T, F | Pass |
 | AC-26 | `test_ac26_conflict_then_two_not_found_reads_is_duplicate`, `test_ac26_second_read_finds_the_record` (D) | T, F | Pass |
 | AC-27 | `test_ac27_all_items_finish_before_connector_close` (D) | T, F | Pass |
 | AC-29 | `test_ac29_invalid_record_fields_are_store_errors` (D; 5 variants, raise and `continue_on_error`) | T, F | Pass |
 | AC-31 | `test_ac31_default_credential_is_managed_identity`, `test_ac31_key_credential_only_when_configured` (D) | T, F | Pass |
 
 **Run A results (2026-11-16, 14:13Z):** `T` = 76 passed; `F` = 88 passed, 1 failed (the known upstream failure; baseline on this branch was 29 passed, 1 failed).
+
+**Fix run after the pre-review (2026-11-16, 14:41Z):** `T` = 98 passed, 0 failed (78 in D, 3 in C, 17 existing lookup tests unchanged); `F` = 110 passed, 1 failed (the same known upstream failure); catalog check prints `True`. AC-22 is recorded above (conductor name search: 0 hits). Section 5 statuses now match this table.
 
 **Final results, Run B (2026-11-16, 14:24Z, T015):** `T` = 96 passed, 0 failed (76 in D, 3 in C, 17 existing lookup tests unchanged); `F` = 108 passed, 1 failed (`tests/test_csv_extractor.py::test_tsv_delimiter`, the known upstream failure; baseline was 29 passed, 1 failed, so 79 new tests); catalog check prints `True`. SC-001: AC-01 to AC-06 and AC-23 to AC-26 pass together. SC-002: AC-10 and AC-21 pass. SC-003: AC-01 (one record write) and AC-06 (one read and one write). SC-004: the existing library tests keep their results. AC-22 (name search) is run by the conductor.
