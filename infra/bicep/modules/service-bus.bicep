@@ -31,6 +31,12 @@ param maxDeliveryCount int = 10
 @description('Message lock duration (ISO 8601)')
 param lockDuration string = 'PT1M'
 
+@description('Create the queues with duplicate detection. Set it only when the queues are created: changing it on an existing queue, in either direction, fails the deployment (Bad Request, sub code 40000). Keep the value the queues were created with, or recreate the queues or use new queue names. Producers must set the message ID to a business key. Not available in the Basic tier.')
+param requiresDuplicateDetection bool = false
+
+@description('Duplicate detection history window (ISO 8601 duration, 20 seconds to 7 days, for example PT10M). Used only when requiresDuplicateDetection is true; a longer window reduces throughput.')
+param duplicateDetectionHistoryTimeWindow string = 'PT10M'
+
 @description('Principal IDs of the ContentFlow identities that send and receive messages')
 param dataRolePrincipalIds array
 
@@ -47,6 +53,13 @@ param privateEndpointSubnetId string = ''
 param tags object = {}
 
 var isPremium = skuName == 'Premium'
+
+// Omitted when disabled: the namespace module then sends its own defaults (false, PT10M),
+// the same values as before this option existed, so existing queues are unchanged.
+var duplicateDetectionProperties = requiresDuplicateDetection ? {
+  requiresDuplicateDetection: true
+  duplicateDetectionHistoryTimeWindow: duplicateDetectionHistoryTimeWindow
+} : {}
 
 var identitySenderAssignments array = [for principalId in dataRolePrincipalIds: {
   principalId: principalId
@@ -93,18 +106,18 @@ module serviceBusNamespace 'br/public:avm/res/service-bus/namespace:0.17.1' = {
       trustedServiceAccessEnabled: true
     } : null
     queues: [
-      {
+      union({
         name: inputQueueName
         lockDuration: lockDuration
         maxDeliveryCount: maxDeliveryCount
         deadLetteringOnMessageExpiration: true
-      }
-      {
+      }, duplicateDetectionProperties)
+      union({
         name: outputQueueName
         lockDuration: lockDuration
         maxDeliveryCount: maxDeliveryCount
         deadLetteringOnMessageExpiration: true
-      }
+      }, duplicateDetectionProperties)
     ]
     roleAssignments: concat(identitySenderAssignments, identityReceiverAssignments, deployerRoleAssignments)
     privateEndpoints: enablePrivateEndpoint ? [

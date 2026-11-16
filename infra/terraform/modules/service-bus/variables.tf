@@ -70,6 +70,36 @@ variable "lock_duration" {
   default     = "PT1M"
 }
 
+variable "requires_duplicate_detection" {
+  description = "Create the input and output queues with duplicate detection. WARNING: the platform sets this only when a queue is created, so changing it replaces (deletes and recreates) the queues and their messages; drain the queues or use new queue names first. Producers must set the message ID to a business key. Not available in the Basic tier (this module deploys Standard or Premium)."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
+variable "duplicate_detection_history_time_window" {
+  description = "Duplicate detection history window as an ISO 8601 duration from 20 seconds to 7 days. Prefer the normalized form with each unit as large as possible (PT10M, PT30S, PT1H30M, P1D, P7D; not PT90S or PT168H): Service Bus may report the normalized form, and a different spelling may then show as a difference in every plan. Used only when requires_duplicate_detection is true; a longer window reduces throughput."
+  type        = string
+  default     = "PT10M"
+  nullable    = false
+
+  validation {
+    # Total seconds of the days, hours, minutes, and seconds components; any other text fails the match and is rejected
+    condition = try(
+      anytrue([
+        for seconds in [
+          sum([
+            for index, unit in [86400, 3600, 60, 1] :
+            tonumber(coalesce(regex("^P(?:([0-9]+)D)?(?:T(?:([0-9]+)H)?(?:([0-9]+)M)?(?:([0-9]+)S)?)?$", var.duplicate_detection_history_time_window)[index], "0")) * unit
+          ])
+        ] : seconds >= 20 && seconds <= 604800
+      ]) && !endswith(var.duplicate_detection_history_time_window, "T"),
+      false
+    )
+    error_message = "duplicate_detection_history_time_window must be an ISO 8601 duration from 20 seconds to 7 days, for example PT10M, PT30S, or P1D."
+  }
+}
+
 variable "data_role_principal_ids" {
   description = "Principal IDs of managed identities or service principals granted Azure Service Bus Data Sender and Data Receiver. Assignment keys are list positions: reordering the list recreates the assignments."
   type        = list(string)

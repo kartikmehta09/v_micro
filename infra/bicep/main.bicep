@@ -113,6 +113,12 @@ param serviceBusInputQueueName string = 'contentflow-input'
 @description('Name of the Service Bus queue that output executors publish to')
 param serviceBusOutputQueueName string = 'contentflow-output'
 
+@description('Optional: create the Service Bus input and output queues with duplicate detection (azd: SERVICE_BUS_DUPLICATE_DETECTION, true or false). Set it before the queues are created: changing it on existing queues, in either direction, fails provisioning (Bad Request, sub code 40000). To recover, revert the value; to change it, recreate the queues or use new queue names. Producers must set the message ID to a business key. Used only when the Service Bus connector is enabled.')
+param serviceBusRequiresDuplicateDetection bool = false
+
+@description('Duplicate detection history window as an ISO 8601 duration from 20 seconds to 7 days (for example PT10M). Used only when duplicate detection is enabled; a longer window reduces throughput.')
+param serviceBusDuplicateDetectionWindow string = 'PT10M'
+
 // ========== DEPLOYMENT MODE VALIDATION ==========
 var isBasic = deploymentMode == 'basic'
 var isAILZIntegrated = deploymentMode == 'ailz-integrated'
@@ -551,6 +557,8 @@ module serviceBus 'modules/service-bus.bicep' = if (enableServiceBus) {
     skuName: serviceBusValidatedSkuName
     inputQueueName: serviceBusInputQueueName
     outputQueueName: serviceBusOutputQueueName
+    requiresDuplicateDetection: serviceBusRequiresDuplicateDetection
+    duplicateDetectionHistoryTimeWindow: serviceBusDuplicateDetectionWindow
     dataRolePrincipalIds: [userAssignedIdentity.outputs.principalId]
     deployerPrincipalId: principalId
     enablePrivateEndpoint: isAILZIntegrated
