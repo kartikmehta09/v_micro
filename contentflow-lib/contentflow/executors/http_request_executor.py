@@ -122,6 +122,7 @@ class _BatchResources:
     token: Optional[str] = None
     token_expires_on: float = 0.0
     token_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    credential_error: Optional[str] = None  # error type when the credential could not be created
 
 
 # One batch at a time per asyncio task: concurrent batches never share a session.
@@ -174,7 +175,10 @@ class HttpRequestExecutor(ParallelExecutor):
               ``AZURE_CLIENT_ID``); ``none`` sends no authorization.
             - token_scope (str): Scope of the token, ending in ``/.default``; required for
               ``managed_identity``. The token is cached for the batch and refreshed shortly
-              before it expires.
+              before it expires. Getting the token is bounded by the request timeout and by the
+              item time budget (a slow identity ends the item as ``time budget exceeded``); a
+              credential that cannot be created gives every item ``token acquisition failed
+              (<ErrorType>)``.
 
         Long-running operations:
             - async_polling (bool): Follow 202 answers (default true).
@@ -183,13 +187,16 @@ class HttpRequestExecutor(ParallelExecutor):
             - polling_timeout_seconds (int): Longest time spent polling one item (default 300).
             - allowed_hosts (list or comma-separated str): Extra bare host names (no scheme,
               port, or path) that status addresses may use; the host of ``url`` is always allowed.
+              Hosts are compared case-insensitively in their ASCII (IDNA) form, so an
+              internationalized name and its ``xn--`` form are the same host.
 
         Reliability:
             - timeout_seconds (int): Timeout of one request (default 30).
             - max_retries (int): Retries (default 3, at most 10) for connection errors, response
               payload errors, request timeouts, ``429``, and ``5xx``; every other answer or error
               is final. ``retry_backoff_seconds`` (default 1) and ``retry_backoff_factor``
-              (default 2) set the waits; a valid ``Retry-After`` replaces the backoff.
+              (default 2) set the waits; a valid ``Retry-After`` replaces the backoff (one that
+              cannot be parsed, is shorter than a second, or is out of range is ignored).
 
         Output and errors:
             - output_field (str): Field that receives the result (default ``http_response``).
@@ -234,7 +241,8 @@ class HttpRequestExecutor(ParallelExecutor):
         that returned it and called only when its scheme is ``https`` (``http`` for loopback
         hosts) and its host is allowed. Otherwise the result is ``failed`` without any request
         (``Location host '<host>' is not allowed``, ``Location scheme not allowed``, or
-        ``invalid Location``). HTTP redirects (``3xx``) are never followed; they give a failed
+        ``invalid Location``, which also covers an address that cannot be parsed or that contains
+        credentials). HTTP redirects (``3xx``) are never followed; they give a failed
         result.
 
     Signed status addresses (Logic Apps):
@@ -456,11 +464,13 @@ class HttpRequestExecutor(ParallelExecutor):
             url = URL(raw.strip())
         except (ValueError, TypeError):
             raise self._invalid("url", "is not a valid address") from None
-        if not url.is_absolute() or url.scheme not in ("http", "https") or not url.host:
+        if not url.is_absolute() or url.scheme not in ("http", "https") or not url.raw_host:
             raise self._invalid("url", "must be an absolute http(s) address")
         if url.user is not None or url.password is not None:
             raise self._invalid("url", "must not contain credentials (use headers or managed_identity)")
-        host = url.host.lower()
+        host = self._ascii_host(url.raw_host)
+        if host is None:
+            raise self._invalid("url", "is not a valid address")
         if url.scheme == "http" and host not in LOOPBACK_HOSTS:
             raise self._invalid("url", "must use https (http is allowed only for loopback hosts)")
         return url, host
@@ -504,13 +514,29 @@ class HttpRequestExecutor(ParallelExecutor):
             if not isinstance(entry, str) or not entry.strip():
                 raise self._invalid("allowed_hosts", "entries must be non-empty strings")
             self._reject_placeholder("allowed_hosts", entry)
-            host = entry.strip().lower()
-            if not _HOST_NAME.fullmatch(host) and not self._is_ipv6(host):
+            host = self._ascii_host(entry)  # compared in ASCII (IDNA) form, like the hosts of addresses
+            if host is None or not (_HOST_NAME.fullmatch(host) or self._is_ipv6(host)):
                 raise self._invalid(
                     "allowed_hosts", "entries must be bare host names (no scheme, port, or path)"
                 )
             hosts.add(host)
         return hosts
+
+    @staticmethod
+    def _ascii_host(host: str) -> Optional[str]:
+        """Lower-case ASCII (IDNA) form of a host name, or None when it cannot be encoded."""
+        host = host.strip().lower()
+        if not host:
+            return None
+        try:
+            ipaddress.ip_address(host)
+            return host
+        except ValueError:
+            pass
+        try:
+            return host.encode("idna").decode("ascii").lower()
+        except UnicodeError:
+            return None
 
     @staticmethod
     def _is_ipv6(value: str) -> bool:
@@ -540,22 +566,40 @@ class HttpRequestExecutor(ParallelExecutor):
 
     @asynccontextmanager
     async def _open_resources(self) -> AsyncIterator[_BatchResources]:
-        """Open the HTTP session and identity credential; always close them on exit."""
-        session = aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar())
-        credential = DefaultAzureCredential() if self.auth_type == "managed_identity" else None
-        resources = _BatchResources(owner=self, session=session, credential=credential)
-        token = _RESOURCES.set(resources)
+        """Open the HTTP session and identity credential; always close them on exit.
+
+        Everything is created inside the ``try`` so that a failure part-way never leaks the session.
+        A credential that cannot be created is not a batch failure: every item then ends with
+        ``token acquisition failed (<Type>)``.
+        """
+        session: Optional[aiohttp.ClientSession] = None
+        credential: Optional[Any] = None
+        context_token = None
         try:
+            session = aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar())
+            credential_error: Optional[str] = None
+            if self.auth_type == "managed_identity":
+                try:
+                    credential = DefaultAzureCredential()
+                except Exception as exc:  # report the type only: the message may hold details
+                    credential_error = type(exc).__name__
+                    logger.warning(f"{self.id}: creating the Azure credential failed ({credential_error})")
+            resources = _BatchResources(
+                owner=self, session=session, credential=credential, credential_error=credential_error
+            )
+            context_token = _RESOURCES.set(resources)
             yield resources
         finally:
             try:
-                await self._close_quietly(session.close())
+                if session is not None:
+                    await self._close_quietly(session.close())
             finally:
                 try:
                     if credential is not None:
                         await self._close_quietly(credential.close())
                 finally:
-                    _RESOURCES.reset(token)
+                    if context_token is not None:
+                        _RESOURCES.reset(context_token)
 
     async def _close_quietly(self, closing) -> None:
         try:
@@ -651,22 +695,41 @@ class HttpRequestExecutor(ParallelExecutor):
     # Authentication
     # ------------------------------------------------------------------
 
-    async def _get_token(self, timeout: float) -> str:
-        """Bearer token for the configured scope, cached for the batch and refreshed near expiry."""
+    async def _get_token(self, deadline: float) -> str:
+        """Bearer token for the configured scope, cached for the batch and refreshed near expiry.
+
+        The wait for the token lock and the token call share one bound: the request timeout, or the time
+        left until ``deadline`` when that is shorter. Running out of time because of the deadline raises
+        `_DeadlineReached` (the item ends with the time-budget result); running out of the request timeout
+        is a token failure.
+        """
         resources = self._current_resources()
+        if resources.credential is None:
+            raise _TokenError(resources.credential_error or "CredentialUnavailable")
+        remaining = deadline - self._monotonic()
+        if remaining <= 0:
+            raise _DeadlineReached()
+        try:
+            return await asyncio.wait_for(
+                self._cached_token(resources), timeout=min(self.timeout_seconds, remaining)
+            )
+        except asyncio.TimeoutError:
+            if remaining <= self.timeout_seconds:  # the deadline, not the request timeout, ended the wait
+                raise _DeadlineReached() from None
+            raise _TokenError("TimeoutError") from None
+
+    async def _cached_token(self, resources: _BatchResources) -> str:
         async with resources.token_lock:
             if resources.token is None or resources.token_expires_on - self._wall_clock() < TOKEN_REFRESH_MARGIN_SECS:
                 try:
-                    access = await asyncio.wait_for(
-                        resources.credential.get_token(self.token_scope), timeout=timeout
-                    )
+                    access = await resources.credential.get_token(self.token_scope)
                 except Exception as exc:
                     raise _TokenError(type(exc).__name__) from None
                 resources.token = access.token
                 resources.token_expires_on = access.expires_on
             return resources.token
 
-    async def _headers(self, authenticated: bool, timeout: float) -> Dict[str, str]:
+    async def _headers(self, authenticated: bool, deadline: float) -> Dict[str, str]:
         """Static headers plus, when ``authenticated``, the bearer token.
 
         With ``authenticated=False`` no token is requested and no ``Authorization`` header
@@ -675,7 +738,7 @@ class HttpRequestExecutor(ParallelExecutor):
         headers = dict(self._static_headers)
         if authenticated:
             if self.auth_type == "managed_identity":
-                headers["Authorization"] = f"Bearer {await self._get_token(timeout)}"
+                headers["Authorization"] = f"Bearer {await self._get_token(deadline)}"
         else:
             headers = {k: v for k, v in headers.items() if k.lower() != "authorization"}
         return headers
@@ -690,11 +753,19 @@ class HttpRequestExecutor(ParallelExecutor):
         url: URL,
         body: Optional[Dict[str, Any]],
         authenticated: bool,
-        timeout: float,
+        deadline: float,
     ) -> _Response:
-        """Send one request (no redirects) and read the whole answer."""
+        """Send one request (no redirects) and read the whole answer.
+
+        The headers (and so the token) are built first; the request timeout is then computed from the time
+        left until ``deadline``. Raises `_DeadlineReached` when no time is left.
+        """
         resources = self._current_resources()
-        headers = await self._headers(authenticated, timeout)
+        headers = await self._headers(authenticated, deadline)
+        remaining = deadline - self._monotonic()
+        if remaining <= 0:
+            raise _DeadlineReached()
+        timeout = min(self.timeout_seconds, remaining)
         kwargs: Dict[str, Any] = {} if body is None else {"json": body}
         async with resources.session.request(
             method,
@@ -726,20 +797,24 @@ class HttpRequestExecutor(ParallelExecutor):
         return text
 
     def _parse_retry_after(self, value: Optional[str]) -> Optional[float]:
-        """Seconds to wait from a ``Retry-After`` value, or None when it is not valid (>= 1 s)."""
+        """Seconds to wait from a ``Retry-After`` value, or None when it is not valid (>= 1 s).
+
+        Anything that cannot be converted (garbage, an over-long digit string, a date out of range) is
+        invalid, so the backoff or the poll interval applies.
+        """
         if not value or not value.strip():
             return None
         value = value.strip()
-        if _DELTA_SECONDS.fullmatch(value):
-            seconds = float(int(value))
-        else:
-            try:
+        try:
+            if _DELTA_SECONDS.fullmatch(value):
+                seconds = float(int(value))
+            else:
                 when = parsedate_to_datetime(value)
-            except (TypeError, ValueError, IndexError, OverflowError):
-                return None
-            if when.tzinfo is None:
-                when = when.replace(tzinfo=timezone.utc)
-            seconds = when.timestamp() - self._wall_clock()
+                if when.tzinfo is None:
+                    when = when.replace(tzinfo=timezone.utc)
+                seconds = when.timestamp() - self._wall_clock()
+        except (TypeError, ValueError, IndexError, OverflowError, OSError):
+            return None
         return seconds if seconds >= MIN_WAIT_SECS else None
 
     def _retry_wait(self, retry_number: int, response: Optional[_Response]) -> float:
@@ -760,9 +835,9 @@ class HttpRequestExecutor(ParallelExecutor):
         """Send with retries; every request and wait is capped to the time left until ``deadline``.
 
         Returns the last HTTP answer (also a final 429 or 5xx). Raises `_CallFailed` for a token or
-        network failure and `_DeadlineReached` when no time is left to send or retry.
+        network failure and `_DeadlineReached` when no time is left to get a token, send, or retry.
         """
-        host = url.host
+        host = url.raw_host
         last_status: Optional[int] = None
         last_body: Any = None
         attempt = 0
@@ -776,9 +851,9 @@ class HttpRequestExecutor(ParallelExecutor):
             response: Optional[_Response] = None
             error_type = ""
             try:
-                response = await self._send_once(
-                    method, url, body, authenticated, min(self.timeout_seconds, remaining)
-                )
+                response = await self._send_once(method, url, body, authenticated, deadline)
+            except _DeadlineReached:
+                raise _DeadlineReached(last_status, last_body) from None
             except _TokenError as exc:
                 raise _CallFailed(f"token acquisition failed ({exc.type_name})", last_status, last_body) from None
             except _RETRYABLE_ERRORS as exc:
@@ -861,7 +936,9 @@ class HttpRequestExecutor(ParallelExecutor):
             target = self._resolve_location(request_url, accepted.location)
         except _LocationRejected as rejected:
             return _Outcome("failed", 202, accepted.body, rejected.message)
-        logger.info(f"{self.id}: {self.method} {request_url.host} -> 202; polling a status address on {target.host}")
+        logger.info(
+            f"{self.id}: {self.method} {request_url.raw_host} -> 202; polling a status address on {target.raw_host}"
+        )
 
         last = accepted
         poll_count = 0
@@ -869,7 +946,7 @@ class HttpRequestExecutor(ParallelExecutor):
             wait = self._parse_retry_after(last.retry_after) or self.poll_interval_seconds
             wait = min(wait, deadline - self._monotonic())
             if self.debug_mode:
-                logger.debug(f"{self.id}: poll {poll_count + 1} on {target.host} after a wait of {max(wait, 0):.1f} s")
+                logger.debug(f"{self.id}: poll {poll_count + 1} on {target.raw_host} after a wait of {max(wait, 0):.1f} s")
             if wait > 0:
                 await self._sleep(wait)
             if self._monotonic() >= deadline:
@@ -877,7 +954,7 @@ class HttpRequestExecutor(ParallelExecutor):
 
             signed = self._is_signed(target)
             if signed:
-                logger.info(f"{self.id}: polling {target.host} without authorization (signed status URL)")
+                logger.info(f"{self.id}: polling {target.raw_host} without authorization (signed status URL)")
             try:
                 response = await self._send_with_retries("GET", target, None, not signed, deadline)
             except _CallFailed as failure:
@@ -891,7 +968,7 @@ class HttpRequestExecutor(ParallelExecutor):
             if response.status != 202:
                 elapsed = max(0, round(self._monotonic() - polling_started))
                 logger.info(
-                    f"{self.id}: polling {target.host} finished with HTTP {response.status} "
+                    f"{self.id}: polling {target.raw_host} finished with HTTP {response.status} "
                     f"after {poll_count} poll(s) and {elapsed} s"
                 )
                 return self._outcome_from_response(response)
@@ -923,16 +1000,21 @@ class HttpRequestExecutor(ParallelExecutor):
     def _resolve_location(self, base: URL, location: str) -> URL:
         """Resolve a Location against the address that returned it and check that it may be called.
 
-        The received encoding is kept (signatures are never re-encoded). Raises `_LocationRejected`
+        The received encoding is kept (signatures are never re-encoded). The host is compared in its
+        ASCII (IDNA) form, and the returned address carries that form. Raises `_LocationRejected`
         with an error that names at most the host, never the address path or query.
         """
         try:
             target = base.join(URL(location.strip(), encoded=True))
+            raw_host = target.raw_host or ""
+            scheme = (target.scheme or "").lower()
+            has_credentials = target.user is not None or target.password is not None
+            host = self._ascii_host(raw_host)
+            if host is not None and host != raw_host:
+                target = target.with_host(host)
         except (ValueError, TypeError):
             raise _LocationRejected("invalid Location") from None
-        host = (target.host or "").lower()
-        scheme = (target.scheme or "").lower()
-        if not host or not scheme or target.user is not None or target.password is not None:
+        if not host or not scheme or has_credentials:
             raise _LocationRejected("invalid Location")
         if host not in self._allowed_hosts:
             raise _LocationRejected(f"Location host '{host}' is not allowed")

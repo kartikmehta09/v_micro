@@ -23,6 +23,7 @@ import pytest_asyncio
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 from azure.core.credentials import AccessToken
+from yarl import URL as URL_
 
 from contentflow.models import Content, ContentIdentifier
 from contentflow.executors import http_request_executor as module
@@ -193,11 +194,17 @@ class FakeCredential:
         self._fake_time = fake_time
         self.scopes: List[tuple] = []
         self.fail_with: Optional[BaseException] = None
+        self.delay: float = 0.0  # real seconds `get_token` takes
+        self.on_get_token: Optional[Callable[[], None]] = None  # runs inside `get_token`
         self.close = AsyncMock()
         self.factory: Optional[MagicMock] = None
 
     async def get_token(self, *scopes, **kwargs) -> AccessToken:
         self.scopes.append(scopes)
+        if self.on_get_token is not None:
+            self.on_get_token()
+        if self.delay:
+            await asyncio.sleep(self.delay)
         if self.fail_with is not None:
             raise self.fail_with
         return AccessToken(TOKEN, int(self._fake_time.wall + 3600))
@@ -264,6 +271,7 @@ INVALID_CONFIGS = [
     ("allowed_host_with_scheme", {"allowed_hosts": [f"https://{_SECRET}.example.test"]}, "allowed_hosts", [_SECRET]),
     ("allowed_host_with_port", {"allowed_hosts": [f"{_SECRET}.example.test:443"]}, "allowed_hosts", [_SECRET]),
     ("allowed_host_with_path", {"allowed_hosts": [f"{_SECRET}.example.test/x"]}, "allowed_hosts", [_SECRET]),
+    ("allowed_host_label_too_long", {"allowed_hosts": ["a" * 70 + ".example.test"]}, "allowed_hosts", []),
     ("no_continue_without_fail_pipeline", {"continue_on_error": False, "fail_pipeline_on_error": False}, "continue_on_error", []),
     ("max_retries_too_high", {"max_retries": 11}, "max_retries", []),
     ("timeout_seconds_zero", {"timeout_seconds": 0}, "timeout_seconds", []),
@@ -296,6 +304,8 @@ def test_ac22_invalid_configuration_rejected(overrides, setting, forbidden):
         {"method": "get"},
         {"allowed_hosts": ["status.example.test", "::1"]},
         {"allowed_hosts": "a.example.test, b.example.test"},
+        {"allowed_hosts": ["b\u00fccher.example.test"]},
+        {"url": "https://b\u00fccher.example.test/run"},
         {"headers": json.dumps({"X-Trace": "abc"})},
         {"continue_on_error": False, "fail_pipeline_on_error": True},
     ],
@@ -1189,8 +1199,13 @@ async def test_ac11_poll_retries_stop_at_polling_deadline(local_endpoint, fake_c
         ("http://status.example.test/status/secret", ["status.example.test"], "Location scheme not allowed"),
         ("ftp://127.0.0.1/status/secret", [], "Location scheme not allowed"),
         ("http://[invalid/status/secret", [], "invalid Location"),
+        ("http://user:secret@127.0.0.1:{port}/status/secret", [], "invalid Location"),
+        ("https://m\u00fcnchen.example.test/status/secret", [], "Location host 'xn--mnchen-3ya.example.test' is not allowed"),
     ],
-    ids=["host_not_allowed", "scheme_relative_other_host", "http_non_loopback_allowed_host", "other_scheme", "unparsable"],
+    ids=[
+        "host_not_allowed", "scheme_relative_other_host", "http_non_loopback_allowed_host", "other_scheme",
+        "unparsable", "credentials_in_location", "internationalized_host_not_allowed",
+    ],
 )
 async def test_ac12_location_rejected_without_request(
     local_endpoint, fake_credential, fake_time, location, allowed_hosts, expected_error
@@ -1564,3 +1579,231 @@ async def test_ac21_logs_and_results_contain_no_secrets(local_endpoint, fake_cre
         assert secret not in log_text, f"secret value leaked into logs: {secret}"
         for error in errors:
             assert secret not in error, f"secret value leaked into a result error: {secret}"
+
+
+# ---------------------------------------------------------------------------
+# Fix run — pre-review findings M1, M2, L1, L2
+# ---------------------------------------------------------------------------
+
+async def test_m1_slow_token_acquisition_near_budget_end_gives_failed_result(local_endpoint, fake_time, fake_credential):
+    """The token call is bounded by the item budget: the result is written before the item timeout."""
+    fake_credential.delay = 5  # real seconds; the budget below is 1 second
+    executor = HttpRequestExecutor(
+        id="http_test",
+        settings=_settings(url=local_endpoint.url("/run"), timeout_secs=6, async_polling=False),  # budget: 1 s
+    )
+    content = _make_content({})
+    began = time.monotonic()
+
+    await _run(executor, content)  # must not raise or be cancelled
+
+    assert time.monotonic() - began < 4  # ended by the budget, long before the 5 s credential or 6 s item limit
+    record = _record(content)
+    assert record["status"] == "failed"
+    assert record["error"].startswith("time budget exceeded")
+    assert local_endpoint.requests == []
+    fake_credential.close.assert_awaited_once()
+
+
+async def test_m1_token_lock_wait_is_bounded_by_the_budget(local_endpoint, fake_time, fake_credential):
+    """An item waiting for the token lock ends at the budget too, not after the first item's token call."""
+    fake_credential.delay = 5
+    executor = HttpRequestExecutor(
+        id="http_test",
+        settings=_settings(url=local_endpoint.url("/run"), timeout_secs=6, async_polling=False, max_concurrent=2),
+    )
+    items = [_make_content({}, "first"), _make_content({}, "second")]
+    began = time.monotonic()
+
+    await _run(executor, items)
+
+    assert time.monotonic() - began < 3  # both end at about 1 s
+    for item in items:
+        assert _record(item)["error"].startswith("time budget exceeded"), _record(item)["error"]
+    assert local_endpoint.requests == []
+
+
+async def test_m1_no_time_left_after_the_token_gives_failed_result_without_request(local_endpoint, fake_time, fake_credential):
+    executor = _make_executor(fake_time, url=local_endpoint.url("/run"), timeout_secs=8, async_polling=False)  # 3 s
+    fake_credential.on_get_token = lambda: setattr(fake_time, "now", fake_time.now + 10)  # the token call is slow
+    content = _make_content({})
+
+    await _run(executor, content)
+
+    assert local_endpoint.requests == []  # no request is sent without time left
+    record = _record(content)
+    assert (record["status"], record["http_status"]) == ("failed", None)
+    assert record["error"] == "time budget exceeded after 10 s"
+
+
+async def test_m1_request_timeout_is_computed_after_the_token_is_acquired(local_endpoint, fake_time, fake_credential):
+    executor = _make_executor(fake_time, url=local_endpoint.url("/run"), timeout_secs=8, async_polling=False)  # 3 s
+    fake_credential.on_get_token = lambda: setattr(fake_time, "now", fake_time.now + 2)  # 1 s of budget is left
+    timeouts: List[float] = []
+    original_request = aiohttp.ClientSession.request
+
+    def spy_request(session, method, url, **kwargs):
+        timeouts.append(kwargs["timeout"].total)
+        return original_request(session, method, url, **kwargs)
+
+    content = _make_content({})
+    with patch.object(aiohttp.ClientSession, "request", spy_request):
+        await _run(executor, content)
+
+    assert timeouts == [1]  # the 30 s request timeout is capped to the time left after the token call
+    assert _record(content)["status"] == "succeeded"
+
+
+async def test_m1_token_timeout_before_the_deadline_is_a_token_failure(local_endpoint, fake_time, fake_credential):
+    """When the request timeout (not the budget) is the limit, the failure stays a token failure."""
+    fake_credential.delay = 5
+    executor = HttpRequestExecutor(
+        id="http_test",
+        settings=_settings(url=local_endpoint.url("/run"), timeout_seconds=1, async_polling=False),  # budget 715 s
+    )
+    content = _make_content({})
+
+    await _run(executor, content)
+
+    assert _record(content)["error"] == "token acquisition failed (TimeoutError)"
+    assert local_endpoint.requests == []
+
+
+def _spy_session_close(counter: List[int]):
+    original_close = aiohttp.ClientSession.close
+
+    async def spy_close(session):
+        counter.append(1)
+        await original_close(session)
+
+    return spy_close
+
+
+async def test_m2_credential_constructor_failure_gives_failed_results_and_closes_session(local_endpoint, fake_time):
+    closed: List[int] = []
+    factory = MagicMock(side_effect=RuntimeError("secret-detail"))
+    executor = _make_executor(fake_time, url=local_endpoint.url("/run"))
+    items = [_make_content({}, "a"), _make_content({}, "b")]
+
+    with patch("contentflow.executors.http_request_executor.DefaultAzureCredential", factory):
+        with patch.object(aiohttp.ClientSession, "close", _spy_session_close(closed)):
+            await _run(executor, items)
+
+    for item in items:
+        record = _record(item)
+        assert (record["status"], record["http_status"]) == ("failed", None)
+        assert record["error"] == "token acquisition failed (RuntimeError)"
+        assert "secret-detail" not in json.dumps(record)
+    assert local_endpoint.requests == []
+    assert closed == [1]  # the session was released
+    assert module._RESOURCES.get() is None
+
+
+async def test_m2_credential_constructor_failure_raises_sanitized_error_without_continue(local_endpoint, fake_time):
+    closed: List[int] = []
+    factory = MagicMock(side_effect=RuntimeError("secret-detail"))
+    executor = _make_executor(
+        fake_time, url=local_endpoint.url("/run"), continue_on_error=False, fail_pipeline_on_error=True
+    )
+
+    with patch("contentflow.executors.http_request_executor.DefaultAzureCredential", factory):
+        with patch.object(aiohttp.ClientSession, "close", _spy_session_close(closed)):
+            with pytest.raises(HttpRequestError) as excinfo:
+                await _run(executor, [_make_content({})])
+
+    assert str(excinfo.value) == "token acquisition failed (RuntimeError)"
+    assert excinfo.value.__cause__ is None and excinfo.value.__context__ is None
+    assert closed == [1]
+    assert module._RESOURCES.get() is None
+
+
+async def test_m2_auth_none_does_not_create_a_credential(local_endpoint, fake_time):
+    factory = MagicMock(side_effect=RuntimeError("must not be called"))
+    executor = _make_executor(fake_time, url=local_endpoint.url("/run"), auth_type="none", token_scope="")
+    content = _make_content({})
+
+    with patch("contentflow.executors.http_request_executor.DefaultAzureCredential", factory):
+        await _run(executor, content)
+
+    factory.assert_not_called()
+    assert _record(content)["status"] == "succeeded"
+
+
+@pytest.mark.parametrize("huge", ["9" * 400, "9" * 5000], ids=["overflows_float", "exceeds_int_digit_limit"])
+async def test_l1_overlong_retry_after_digits_fall_back(local_endpoint, fake_credential, fake_time, huge):
+    local_endpoint.script("/run", Reply(429, headers={"Retry-After": huge}), Reply(200, json_body={"ok": 1}))
+    executor = _make_executor(fake_time, url=local_endpoint.url("/run"), retry_backoff_seconds=1)
+    content = _make_content({})
+
+    await _run(executor, content)
+
+    assert fake_time.sleeps == [1]  # the backoff applies
+    assert _record(content)["status"] == "succeeded"
+
+
+@pytest.mark.parametrize("huge", ["9" * 400, "9" * 5000], ids=["overflows_float", "exceeds_int_digit_limit"])
+async def test_l1_overlong_retry_after_digits_fall_back_while_polling(local_endpoint, fake_credential, fake_time, huge):
+    local_endpoint.script("/run", _accepted(local_endpoint, "/status/1", **{"Retry-After": huge}))
+    local_endpoint.script("/status/1", Reply(202, headers={"Retry-After": huge}), Reply(200, json_body={"ok": 1}))
+    executor = _make_executor(fake_time, url=local_endpoint.url("/run"), poll_interval_seconds=4)
+    content = _make_content({})
+
+    await _run(executor, content)
+
+    assert fake_time.sleeps == [4, 4]  # the poll interval applies
+    assert _record(content)["status"] == "succeeded"
+
+
+def test_l1_extreme_http_date_retry_after_is_invalid(fake_time):
+    executor = _make_executor(fake_time)
+
+    assert executor._parse_retry_after("Fri, 31 Dec 9999 23:59:59 GMT") is not None  # far future: valid, capped later
+    assert executor._parse_retry_after("Mon, 01 Jan 0001 00:00:00 GMT") is None  # far past: invalid
+    assert executor._parse_retry_after("99999999999999999999999999999999999999999999") is not None
+
+
+_UNICODE_HOST = "b\u00fccher.example.test"
+_ASCII_HOST = "xn--bcher-kva.example.test"
+
+
+@pytest.mark.parametrize(
+    "allowed",
+    [[_UNICODE_HOST], [_ASCII_HOST], ["B\u00dcCHER.Example.Test"]],
+    ids=["unicode_entry", "punycode_entry", "uppercase_unicode_entry"],
+)
+@pytest.mark.parametrize(
+    "location",
+    [
+        f"https://{_ASCII_HOST}/status/1?x=1&sig=a%2Bb%3D",
+        f"https://{_UNICODE_HOST}/status/1?x=1&sig=a%2Bb%3D",
+        f"https://{_UNICODE_HOST.upper()}:8443/status/1?x=1&sig=a%2Bb%3D",
+        f"//{_UNICODE_HOST}/status/1?x=1&sig=a%2Bb%3D",
+    ],
+    ids=["punycode_location", "unicode_location", "uppercase_unicode_location_with_port", "scheme_relative_unicode"],
+)
+def test_l2_idna_hosts_are_compared_in_ascii_form(allowed, location):
+    executor = HttpRequestExecutor(id="http_test", settings=_settings(allowed_hosts=allowed))
+
+    target = executor._resolve_location(URL_("https://example.test/run"), location)
+
+    assert target.raw_host == _ASCII_HOST  # normalized for logging and for the request
+    assert target.raw_query_string == "x=1&sig=a%2Bb%3D"  # the received query is kept exactly
+    assert target.raw_path == "/status/1"
+
+
+def test_l2_configured_url_host_in_unicode_matches_a_punycode_location():
+    executor = HttpRequestExecutor(id="http_test", settings=_settings(url=f"https://{_UNICODE_HOST}/run"))
+
+    target = executor._resolve_location(URL_(f"https://{_UNICODE_HOST}/run"), f"https://{_ASCII_HOST}/status/1")
+
+    assert target.raw_host == _ASCII_HOST
+
+
+def test_l2_other_internationalized_host_is_rejected_by_its_ascii_name():
+    executor = HttpRequestExecutor(id="http_test", settings=_settings(allowed_hosts=[_UNICODE_HOST]))
+    other = "m\u00fcnchen.example.test"
+
+    with pytest.raises(module._LocationRejected) as excinfo:
+        executor._resolve_location(URL_("https://example.test/run"), f"https://{other}/status/1")
+
+    assert excinfo.value.message == f"Location host '{other.encode('idna').decode()}' is not allowed"

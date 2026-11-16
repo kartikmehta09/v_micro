@@ -68,7 +68,7 @@ The step appears in the executor catalog with all its settings and defaults. Inv
 | AC-19 | Final failure, stop on error | "Continue on error" disabled (which requires "fail pipeline on error" enabled, AC-22) | An item's call finally fails | The step writes the `failed` result and raises an error for the item, and the batch fails with that error once the other items have finished (AC-23) | request |
 | AC-20 | Condition not met | A step condition that the item does not satisfy | The item reaches the step | The item passes on unchanged and no request is sent | request |
 | AC-21 | No secrets in logs or results | Debug logging on; a token, a secret header value, body values, and an address with a secret path segment and query string | Items succeed and fail | Log records written by this step record only the executor id, method, host, status or error type, attempt, wait, and elapsed time (inherited base-class lines with the content id, item counts, and durations are allowed); neither ContentFlow logs nor result errors contain the token, header values, request or response bodies, or the address path or query | request |
-| AC-22 | Invalid configuration rejected | One of: missing address; `http` address for a non-loopback host; unsupported method or authentication type; managed identity without a token scope ending in `/.default`; any configured value that still contains `${` after resolution (only whole values are resolved); a body key present in both the mapping and the static values; a static `Authorization` header together with managed identity; an allowed-hosts entry with a scheme, port, or path; "continue on error" disabled while "fail pipeline on error" is disabled | The pipeline creates the step | Creation fails with a message that names the setting (or variable) but not its value | derived |
+| AC-22 | Invalid configuration rejected | One of: missing address; `http` address for a non-loopback host; unsupported method or authentication type; managed identity without a token scope ending in `/.default`; any configured value that still contains `${` after resolution (only whole values are resolved); a body key present in both the mapping and the static values; a static `Authorization` header together with managed identity; an allowed-hosts entry with a scheme, port, or path; a configured address that contains credentials; "continue on error" disabled while "fail pipeline on error" is disabled | The pipeline creates the step | Creation fails with a message that names the setting (or variable) but not its value | derived |
 | AC-23 | Resources released | A batch that succeeds, and a batch in which one item raises (AC-19) while another item is still in flight | The batch ends | Every item finishes before the identity credential and the HTTP connections opened for the batch are closed; both are always closed; in the failing batch the first error is raised after closing | request |
 | AC-24 | Discoverable executor | ContentFlow starts with the updated catalog | The catalog is loaded | Executor `http_request` is listed and loadable, and its settings schema declares every setting of this spec with its default | request |
 | AC-25 | Existing behavior preserved | Existing pipelines and executors | The library test suite runs | Results are unchanged from the baseline | derived |
@@ -80,7 +80,7 @@ The step appears in the executor catalog with all its settings and defaults. Inv
 
 - Response path not found, or response not JSON while a response path is set → `failed` with an error naming the path → AC-08.
 - Relative Location → resolved against the address that returned it, then checked against the allowed hosts; a scheme-relative Location (`//other-host/...`) resolves to another host and is rejected without a request → AC-09, AC-12.
-- Location that cannot be parsed → `failed` with the error `invalid Location`, no request → AC-12.
+- Location that cannot be parsed, or that contains credentials → `failed` with the error `invalid Location`, no request → AC-12.
 - Location with an encoded signature (for example `%2B` in `sig`) → requested with its query exactly as received, without re-encoding → AC-27.
 - Status address answers 202 with a new Location → the new Location is checked and polled → AC-09, AC-12.
 - Status address answers 202 without a Location → polling continues on the previous Location (the "202 without Location is succeeded" rule applies only to the initial answer) → AC-09, AC-13.
@@ -94,7 +94,7 @@ The step appears in the executor catalog with all its settings and defaults. Inv
 - Token acquisition fails → `failed` with an error naming only the error type → AC-16, AC-21.
 - Any other unexpected error while processing an item → `failed` with an error naming only the error type → AC-18, AC-21.
 - Retries exhausted on 5xx → `failed` with the last status and body → AC-15, AC-18.
-- Item without the mapped data → mapped values are missing (omitted or null) and the call proceeds → AC-03, AC-04.
+- Item without the mapped data → mapped values are missing (omitted or null) and the call proceeds; a mapped field whose value is null counts as missing → AC-03, AC-04.
 
 ## 4. Functional requirements
 
@@ -207,6 +207,12 @@ The step appears in the executor catalog with all its settings and defaults. Inv
 ### Conductor decision 2026-11-16 (before Run B; delegation DEC-20261116-mariofonteles-scenario-b-autonomous)
 
 - D-05 note: the default configuration must not log the worst-case warning. The executor's default `timeout_secs` (the per-item limit inherited from the parallel executor) is **720** seconds, in the executor and in the catalog entry, so that the default worst case (about 630 s: 4 requests of 30 s and 3 retry waits of 60 s, then 300 s of polling and one more 30 s request) fits the item time budget (715 s) (FR-018, AC-28). The warning is still logged when a configuration's worst case exceeds the budget.
+
+### Conductor-accepted derived behavior 2026-11-16 (fix run after the pre-review of Run B; delegation DEC-20261116-mariofonteles-scenario-b-autonomous)
+
+- L4: a configured `url` that contains credentials (user information) is rejected at creation, naming the setting (FR-013, AC-22). A Location that contains credentials gives the failed result `invalid Location`, without a request (FR-009, AC-12). Both keep an `Authorization` header from being created by the HTTP client behind the executor's back (FR-003, FR-017).
+- L4: a mapped field whose value is null counts as missing: it is omitted from the body or query, or sent as null when "include missing as null" is enabled (FR-005, FR-006, AC-03, AC-04).
+- Pre-review fixes (refinements of existing requirements, no new behavior): getting the token is bounded by the request timeout and by the item time budget, a token call that ends the budget gives the time-budget result and no request is sent without time left (FR-018, AC-28); a credential that cannot be created gives every item `token acquisition failed (<Type>)` and the HTTP connections are always released (FR-003, FR-014, AC-23); an over-long or out-of-range `Retry-After` is invalid and the backoff or poll interval applies (FR-010); hosts are compared in their ASCII (IDNA) form on both sides (FR-009, AC-12).
 
 ## 9. Spec Change Requests
 
