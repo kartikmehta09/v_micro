@@ -6247,3 +6247,221 @@ executor_catalog:
       icon: "database"
       description_short: "Look up records in Cosmos DB NoSQL"
       description_long: "Queries Azure Cosmos DB NoSQL containers to validate or enrich content fields. Supports both direct point-reads (by id and partition key) and parameterised SQL queries. Lookup values are extracted from content.data via configurable field mappings and results are written back into each content item."
+
+  ########################################################
+  # Cosmos DB Dedup Executor
+  - id: cosmos_db_dedup
+    name: "Cosmos DB Dedup"
+    description: >-
+      Make an external side effect happen once per business key, even when the same item is
+      processed more than once. A 'claim' step records a claim with a lease before the side
+      effect; a 'complete' step turns the claim into a permanent completion marker after the
+      side effect is confirmed. Records are documents in an Azure Cosmos DB for NoSQL container.
+      Pattern: claim step, then the side-effect step with condition
+      "data.dedup.status == 'claimed'", then a complete step whose condition checks the
+      side-effect step's success field. Lease rule: lease_seconds must be longer than the time
+      between claim and complete (the protected call including its timeout and polling), and
+      lease_seconds plus the longest delay between the worker receiving the message and the claim
+      must stay below the worker's queue visibility timeout (300 s by default). Run workers for
+      such pipelines with QUEUE_MAX_MESSAGES=1. A side effect that outlives its lease can repeat.
+      Store write retries are off by design. Uses managed identity by default.
+    module_path: contentflow.executors.cosmos_db_dedup_executor
+    class_name: CosmosDBDedupExecutor
+    tags: [dedup, idempotency, lease, cosmos, azure, nosql, side-effect, control_flow]
+    category: "control_flow"
+    version: "1.0"
+
+    settings_schema:
+      # ---- Common settings ----
+      enabled:
+        type: boolean
+        title: "Enabled"
+        description: "Enable or disable this executor"
+        required: false
+        default: true
+        ui_component: "checkbox"
+
+      condition:
+        type: string
+        title: "Condition"
+        description: "Condition expression evaluated per content item. On a 'complete' step use the side-effect step's success field, for example data.notify_result.status == 'sent', so completion runs only after a confirmed side effect."
+        required: false
+        default: ""
+        ui_component: "textarea"
+
+      fail_pipeline_on_error:
+        type: boolean
+        title: "Fail Pipeline On Error"
+        description: "Fail the pipeline run when a store error occurs (default). Setting false is only allowed together with continue_on_error true."
+        required: false
+        default: true
+        ui_component: "checkbox"
+
+      debug_mode:
+        type: boolean
+        title: "Debug Mode"
+        description: "Log step timings. Key values, record bodies and secrets are never logged."
+        required: false
+        default: false
+        ui_component: "checkbox"
+
+      # ---- Connection settings ----
+      cosmos_endpoint:
+        type: string
+        title: "Cosmos DB Endpoint"
+        description: "Azure Cosmos DB account endpoint URL. Supports ${ENV_VAR} syntax."
+        required: true
+        default: ""
+        ui_component: "input"
+
+      credential_type:
+        type: string
+        title: "Credential Type"
+        description: "Authentication method: 'default_azure_credential' (managed identity, default) or 'key' (requires cosmos_key)"
+        required: false
+        default: "default_azure_credential"
+        options: ["default_azure_credential", "key"]
+        ui_component: "select"
+
+      cosmos_key:
+        type: string
+        title: "Cosmos DB Key"
+        description: "Cosmos DB account key. Required only when credential_type is 'key'. Supports ${ENV_VAR} syntax."
+        required: false
+        default: ""
+        ui_component: "password"
+
+      cosmos_database:
+        type: string
+        title: "Database Name"
+        description: "Cosmos DB database name (must already exist). Supports ${ENV_VAR} syntax."
+        required: true
+        default: ""
+        ui_component: "input"
+
+      cosmos_container:
+        type: string
+        title: "Container Name"
+        description: "Cosmos DB container that holds the dedup records (must already exist, with a partition key path matching partition_key_path). Supports ${ENV_VAR} syntax."
+        required: true
+        default: ""
+        ui_component: "input"
+
+      # ---- Dedup behaviour ----
+      operation:
+        type: string
+        title: "Operation"
+        description: "'claim' goes before the side effect and marks each item claimed, duplicate or error. 'complete' goes after the side effect and acts only on items marked claimed."
+        required: false
+        default: "claim"
+        options: ["claim", "complete"]
+        ui_component: "select"
+
+      key_fields:
+        type: array
+        title: "Key Fields"
+        description: "Dot-paths in content.data whose values form the business key. Required for 'claim'. Example: [\"incident.id\"]. A missing or empty value is an error."
+        required: false
+        default: null
+        ui_component: "json"
+
+      key_prefix:
+        type: string
+        title: "Key Prefix"
+        description: "Text placed before the key values. Use a different prefix for each side effect that shares a container."
+        required: false
+        default: ""
+        ui_component: "input"
+
+      output_field:
+        type: string
+        title: "Output Field"
+        description: "Field in content.data that receives {status, reason, key_hash}. Status is claimed, duplicate, completed or error."
+        required: false
+        default: "dedup"
+        ui_component: "input"
+
+      lease_seconds:
+        type: integer
+        title: "Lease Seconds"
+        description: "How long a claim blocks other runs. Must be longer than the time between claim and complete, and lease_seconds plus the longest delay between the worker receiving the message and the claim must stay below the worker's queue visibility timeout (300 s by default). Use QUEUE_MAX_MESSAGES=1 on the worker."
+        required: false
+        default: 120
+        min: 1
+        ui_component: "number"
+
+      ttl_seconds:
+        type: integer
+        title: "Record Time To Live (Seconds)"
+        description: "0 (default) writes no ttl. Otherwise records carry this ttl and must be greater than lease_seconds; it takes effect only when time to live is enabled on the container."
+        required: false
+        default: 0
+        min: 0
+        ui_component: "number"
+
+      store_key_values:
+        type: boolean
+        title: "Store Key Values"
+        description: "Keep the raw key values in the record. Off by default: only the SHA-256 hash of the key is stored."
+        required: false
+        default: false
+        ui_component: "checkbox"
+
+      partition_key_path:
+        type: string
+        title: "Partition Key Path"
+        description: "Partition key path of the container: '/id' (default, the partition is the record id) or '/<property>' with partition_key_field set."
+        required: false
+        default: "/id"
+        ui_component: "input"
+
+      partition_key_field:
+        type: string
+        title: "Partition Key Field"
+        description: "When partition_key_path is not '/id': the content.data path (one of key_fields) whose value is the partition key."
+        required: false
+        default: ""
+        ui_component: "input"
+
+      on_duplicate:
+        type: string
+        title: "On Duplicate"
+        description: "'mark' (default) keeps duplicates in the output with a duplicate result. 'drop' removes them; when every item is a duplicate the step returns an empty list."
+        required: false
+        default: "mark"
+        options: ["mark", "drop"]
+        ui_component: "select"
+
+      continue_on_error:
+        type: boolean
+        title: "Continue On Error"
+        description: "When false (default) a store error or missing key value fails the run. When true the item passes with status 'error', which downstream conditions treat as not claimed."
+        required: false
+        default: false
+        ui_component: "checkbox"
+
+      # ---- Parallel executor settings ----
+      max_concurrent:
+        type: integer
+        title: "Max Concurrent Items"
+        description: "Maximum number of items processed in parallel"
+        required: false
+        default: 5
+        min: 1
+        max: 50
+        increment: 1
+        ui_component: "number"
+
+      timeout_secs:
+        type: integer
+        title: "Timeout Seconds"
+        description: "Timeout per item in seconds"
+        required: false
+        default: 300
+        min: 10
+        ui_component: "number"
+
+    ui_metadata:
+      icon: "shield-check"
+      description_short: "Run a side effect once per key"
+      description_long: "Makes an external side effect happen once per business key, even when the same item is processed more than once. Place a 'claim' step before the side-effect step and guard the side effect with the condition data.dedup.status == 'claimed'. Place a 'complete' step after it, with a condition on the side-effect step's success field, so the key is marked completed only after a confirmed side effect. A claim holds a lease; a run that died after claiming is taken over once the lease expires. Keep lease_seconds longer than the time between claim and complete, keep lease_seconds plus the receive-to-claim delay below the worker's queue visibility timeout (300 s by default), and run the worker with QUEUE_MAX_MESSAGES=1."

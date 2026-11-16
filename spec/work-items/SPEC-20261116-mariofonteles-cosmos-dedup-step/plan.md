@@ -262,6 +262,32 @@ None (analysis findings were applied before approval as spec revision 2).
 
 ## 13. AC evidence (filled at verification)
 
-| AC | Test | Command | Result |
+Filled progressively: **Run A** (Phases 1–3, 2026-11-16) is recorded below; Run B fills the remaining rows. Commands (section 6, from `contentflow-lib`): `T` = `pytest tests/test_cosmos_db_dedup_executor.py tests/test_cosmos_nosql_connector_writes.py tests/test_cosmos_db_lookup_executor.py -q`; `F` = `pytest tests -q`. `D` = `tests/test_cosmos_db_dedup_executor.py`, `C` = `tests/test_cosmos_nosql_connector_writes.py`.
+
+| AC | Test (file) | Command | Result |
 |---|---|---|---|
-| AC-01 – AC-31 | per section 5 | per section 6 | — |
+| AC-01 | `test_ac01_first_claim_creates_in_progress_record` (D; also SC-003: one write) | T, F | Pass |
+| AC-02 | `test_ac02_active_lease_marks_duplicate_in_progress`, `test_ac03_same_key_twice_in_one_batch_second_is_duplicate` (D) | T, F | Pass |
+| AC-03 | `test_ac03_completed_record_marks_duplicate` (D) | T, F | Pass |
+| AC-04, AC-05, AC-24 | `test_ac04_*`, `test_ac05_*`, `test_ac24_*` | — | Run B (T009, T010); an expired lease currently raises a temporary `NotImplementedError` guard |
+| AC-06 | `test_ac06_complete_marks_record_completed` (D; also SC-003: one read and one write; completion marker permanent) | T, F | Pass |
+| AC-07 | `test_ac07_complete_skips_items_not_claimed` (D) | T, F | Pass |
+| AC-08 | `test_ac08_complete_creates_missing_record_with_warning`, `test_ac08_record_deleted_between_read_and_replace_is_created` (D) | T, F | Pass |
+| AC-09 | `test_ac09_key_hash_is_deterministic_and_escaped`, `test_ac09_separator_and_non_string_values_are_escaped_and_normalized` (D) | T, F | Pass |
+| AC-10 | `test_ac10_raw_key_values_stored_only_when_enabled` (D) | T, F | Pass |
+| AC-11 | `test_ac11_duplicates_marked_and_condition_filters` (D) | T, F | Pass |
+| AC-12, AC-14, AC-16, AC-20, AC-21, AC-28, AC-30 | `test_ac12_*`, `test_ac14_*`, `test_ac16_*`, `test_ac20_*`, `test_ac21_*`, `test_ac28_*`, `test_ac30_*` | — | Run B (T011, T012); a non-`/id` partition key currently raises a temporary `NotImplementedError` guard |
+| AC-13 | `test_ac13_store_error_raises_sanitized_by_default`, `test_ac13_unexpected_store_failure_is_sanitized_too` (D) | T, F | Pass |
+| AC-15 | `test_ac15_missing_key_value` (D; 5 variants, raise and `continue_on_error`) | T, F | Pass |
+| AC-17 | `test_ac17_invalid_settings_rejected` (D; 20 variants), `test_ac17_valid_settings_create_executor`, `test_ac17_both_error_flags_false_names_both_settings`, `test_ac17_error_flag_defaults_are_safe` | T, F | Pass |
+| AC-18 | `test_ac18_catalog_entry_and_registry` (D; schema keys = plan settings = settings read by the code, defaults, `${ENV_VAR}` resolved, created by type), `test_ac18_executor_exported_from_package` | T, F | Pass; catalog check prints `True` |
+| AC-19 | `test_ac19_connector_write_methods`, `test_ac19_replace_with_etag_uses_if_not_modified`, `test_ac19_write_errors_propagate_unchanged` (C); existing `tests/test_cosmos_db_lookup_executor.py` (17 tests, unchanged) | T, F | Pass |
+| AC-22 | Name search by the conductor | — | Conductor (T014) |
+| AC-23 | `test_ac23_complete_skipped_when_side_effect_not_confirmed` (D; through `handle_content`, with a positive control) | T, F | Pass |
+| AC-25 | `test_ac25_complete_create_conflict_only_warns` (D) | T, F | Pass |
+| AC-26 | `test_ac26_conflict_then_two_not_found_reads_is_duplicate`, `test_ac26_second_read_finds_the_record` (D) | T, F | Pass |
+| AC-27 | `test_ac27_all_items_finish_before_connector_close` (D) | T, F | Pass |
+| AC-29 | `test_ac29_invalid_record_fields_are_store_errors` (D; 5 variants, raise and `continue_on_error`) | T, F | Pass |
+| AC-31 | `test_ac31_default_credential_is_managed_identity`, `test_ac31_key_credential_only_when_configured` (D) | T, F | Pass |
+
+**Run A results (2026-11-16, 14:13Z):** `T` = 76 passed (56 in D, 3 in C, 17 existing lookup); `F` = 88 passed, 1 failed (`tests/test_csv_extractor.py::test_tsv_delimiter`, the known upstream failure; baseline on this branch was 29 passed, 1 failed); catalog check prints `True`. Scenarios 1 and 2 pass (SC-001 partially: AC-01 to AC-03, AC-06, AC-23, AC-25, AC-26; AC-04 and AC-05 are Run B).
