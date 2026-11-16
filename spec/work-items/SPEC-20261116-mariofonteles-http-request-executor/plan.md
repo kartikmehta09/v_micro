@@ -218,6 +218,35 @@ None. The amendment (FR-017, AC-27) and the analysis resolutions (FR-018, AC-28,
 
 ## 13. AC evidence (filled at verification)
 
+Run A (T001–T008), 2026-11-16. Commands run from `contentflow-lib` with `$env:PYTHONPATH='.'`; `<py>` is the shared venv interpreter. Test file: `tests/test_http_request_executor.py` (85 tests, local aiohttp `TestServer` on `127.0.0.1`, fake credential, fake clock; no real endpoint).
+
+- Targeted: `& <py> -m pytest tests/test_http_request_executor.py -q` → 85 passed, exit 0.
+- T005 filter (`-k "ac01 or … or ac08 or ac20 or ac22 or ac23 or item_without_data"`) → 54 passed; T007 filter (`-k "ac14 or … or ac19 or ac28 or edge"`) → 31 passed.
+- Library suite: `& <py> -m pytest tests -q` → 114 passed, 1 failed (`tests/test_csv_extractor.py::test_tsv_delimiter`, known upstream failure; baseline was 29 passed, 1 failed).
+
 | AC | Test | Command | Result |
 |---|---|---|---|
-| — | — | — | — |
+| AC-01 | `test_ac01_managed_identity_bearer_token_for_scope`, `test_ac01_token_cached_per_batch_and_refreshed_near_expiry` | targeted `-k ac01` | Pass |
+| AC-02 | `test_ac02_auth_none_sends_static_headers_without_token` | targeted `-k ac02` | Pass |
+| AC-03 | `test_ac03_body_from_mapping_and_static_omits_missing`, `test_edge_item_without_data_still_calls` | targeted `-k "ac03 or item_without_data"` | Pass |
+| AC-04 | `test_ac04_missing_paths_sent_as_null_when_enabled` | targeted `-k ac04` | Pass |
+| AC-05 | `test_ac05_query_mapping_adds_query_parameters` | targeted `-k ac05` | Pass |
+| AC-06 | `test_ac06_json_2xx_response_stored`, `test_ac06_custom_output_field_and_only_that_field_written`, `test_ac06_items_processed_concurrently_up_to_max_concurrent` | targeted `-k ac06` | Pass |
+| AC-07 | `test_ac07_text_and_empty_responses_stored` | targeted `-k ac07` | Pass |
+| AC-08 | `test_ac08_response_path_extracts_value`, `test_ac08_response_path_missing_gives_failed_result` (4 cases) | targeted `-k ac08` | Pass |
+| AC-09 – AC-13 | Run B (T009, T010) | — | Pending (Run B) |
+| AC-14 | `test_ac14_redirect_not_followed` | targeted `-k ac14` | Pass |
+| AC-15 | `test_ac15_429_and_5xx_retried_then_succeeded`, `test_ac15_retry_after_http_date_honored_for_retry`, `test_ac15_retry_after_capped_at_sixty_seconds`, `test_edge_invalid_retry_after_falls_back` (6 cases: 429 path), `test_edge_5xx_retries_exhausted_keeps_last_status`, `test_edge_max_retries_zero_sends_one_request` | targeted `-k "ac15 or edge"` | Pass |
+| AC-16 | `test_ac16_network_error_retried_then_succeeded` (3 cases), `test_ac16_network_error_exhausted_gives_failed_result`, `test_ac16_other_client_error_not_retried`, `test_edge_token_failure_gives_failed_result` | targeted `-k "ac16 or edge"` | Pass |
+| AC-17 | `test_ac17_client_error_not_retried` (400, 401, 403, 404) | targeted `-k ac17` | Pass |
+| AC-18 | `test_ac18_continue_on_error_writes_failed_result_and_batch_continues`, `test_edge_unexpected_error_reports_type_only` | targeted `-k "ac18 or edge"` | Pass |
+| AC-19 | `test_ac19_without_continue_on_error_raises` | targeted `-k ac19` | Pass |
+| AC-20 | `test_ac20_condition_not_met_passes_item_unchanged` | targeted `-k ac20` | Pass |
+| AC-21 | `test_ac21_logs_and_results_contain_no_secrets` is T014 (Run B); a throwaway check of the Run A paths (success, retry, failure, network error, token failure, raise mode, debug logging) found none of the synthetic token, header, body, path, or query values in `contentflow*` log records | — | Pending (Run B); Run A paths checked ad hoc |
+| AC-22 | `test_ac22_invalid_configuration_rejected` (24 cases), `test_ac22_valid_configurations_accepted` (9 cases) | targeted `-k ac22` | Pass |
+| AC-23 | `test_ac23_resources_released_after_run`, `test_ac23_failing_batch_waits_for_in_flight_item_then_raises`, `test_ac23_resources_closed_when_every_item_fails_fast`, `test_ac23_concurrent_batches_use_separate_resources`, `test_edge_direct_process_content_item_opens_and_closes_own_resources`, `test_edge_empty_batch_returns_empty_list_without_opening_resources` | targeted `-k "ac23 or edge"` | Pass |
+| AC-24 | Run B (T011, T016) | — | Pending (Run B) |
+| AC-25 | Full library suite | `& <py> -m pytest tests -q` | Run A: 114 passed, 1 known failure (unchanged baseline failure); final run at T015 |
+| AC-26 | Conductor's name search (T018) | — | Pending (conductor) |
+| AC-27 | Run B (T009, T010) | — | Pending (Run B) |
+| AC-28 | `test_ac28_item_time_budget_gives_failed_result` (503 retry variant), `test_ac28_budget_caps_every_wait_to_time_left`, `test_ac28_worst_case_warning_logged`; the 202-polling variant belongs to Run B | targeted `-k ac28` | Pass for the retry path; polling variant pending (Run B) |
