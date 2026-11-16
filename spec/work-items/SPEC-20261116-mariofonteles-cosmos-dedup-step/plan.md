@@ -262,21 +262,29 @@ None (analysis findings were applied before approval as spec revision 2).
 
 ## 13. AC evidence (filled at verification)
 
-Filled progressively: **Run A** (Phases 1–3, 2026-11-16) is recorded below; Run B fills the remaining rows. Commands (section 6, from `contentflow-lib`): `T` = `pytest tests/test_cosmos_db_dedup_executor.py tests/test_cosmos_nosql_connector_writes.py tests/test_cosmos_db_lookup_executor.py -q`; `F` = `pytest tests -q`. `D` = `tests/test_cosmos_db_dedup_executor.py`, `C` = `tests/test_cosmos_nosql_connector_writes.py`.
+Filled by the implementation runs: **Run A** (Phases 1–3) and **Run B** (Phases 4–6), 2026-11-16; AC-22 is run by the conductor (T014). Commands (section 6, from `contentflow-lib`): `T` = `pytest tests/test_cosmos_db_dedup_executor.py tests/test_cosmos_nosql_connector_writes.py tests/test_cosmos_db_lookup_executor.py -q`; `F` = `pytest tests -q`. `D` = `tests/test_cosmos_db_dedup_executor.py`, `C` = `tests/test_cosmos_nosql_connector_writes.py`.
 
 | AC | Test (file) | Command | Result |
 |---|---|---|---|
 | AC-01 | `test_ac01_first_claim_creates_in_progress_record` (D; also SC-003: one write) | T, F | Pass |
 | AC-02 | `test_ac02_active_lease_marks_duplicate_in_progress`, `test_ac03_same_key_twice_in_one_batch_second_is_duplicate` (D) | T, F | Pass |
 | AC-03 | `test_ac03_completed_record_marks_duplicate` (D) | T, F | Pass |
-| AC-04, AC-05, AC-24 | `test_ac04_*`, `test_ac05_*`, `test_ac24_*` | — | Run B (T009, T010); an expired lease currently raises a temporary `NotImplementedError` guard |
+| AC-04 | `test_ac04_expired_lease_takeover_increments_attempt` (conditional replace on the read version, attempt + 1, system properties stripped, new lease), `test_ac04_lease_expiring_exactly_now_is_taken_over`, `test_ac04_takeover_requires_a_version_tag` (D) | T, F | Pass |
+| AC-05 | `test_ac05_concurrent_takeover_marks_duplicate` (D; real 412 from the fake store's version tags; winner's record kept) | T, F | Pass |
+| AC-24 | `test_ac24_takeover_not_found_retries_create_once`, `test_ac24_takeover_not_found_twice_is_conflict_unreadable` (D) | T, F | Pass |
 | AC-06 | `test_ac06_complete_marks_record_completed` (D; also SC-003: one read and one write; completion marker permanent) | T, F | Pass |
 | AC-07 | `test_ac07_complete_skips_items_not_claimed` (D) | T, F | Pass |
 | AC-08 | `test_ac08_complete_creates_missing_record_with_warning`, `test_ac08_record_deleted_between_read_and_replace_is_created` (D) | T, F | Pass |
 | AC-09 | `test_ac09_key_hash_is_deterministic_and_escaped`, `test_ac09_separator_and_non_string_values_are_escaped_and_normalized` (D) | T, F | Pass |
-| AC-10 | `test_ac10_raw_key_values_stored_only_when_enabled` (D) | T, F | Pass |
+| AC-10 | `test_ac10_raw_key_values_stored_only_when_enabled`, `test_ac10_takeover_respects_store_key_values` (D) | T, F | Pass |
 | AC-11 | `test_ac11_duplicates_marked_and_condition_filters` (D) | T, F | Pass |
-| AC-12, AC-14, AC-16, AC-20, AC-21, AC-28, AC-30 | `test_ac12_*`, `test_ac14_*`, `test_ac16_*`, `test_ac20_*`, `test_ac21_*`, `test_ac28_*`, `test_ac30_*` | — | Run B (T011, T012); a non-`/id` partition key currently raises a temporary `NotImplementedError` guard |
+| AC-12 | `test_ac12_drop_removes_duplicates`, `test_ac12_drop_keeps_error_results` (D) | T, F | Pass |
+| AC-14 | `test_ac14_store_error_continue_marks_error` (D; 2 flag variants; `failed` executor log entry with error type and status code only), `test_ac14_store_error_on_complete_continue_marks_error`, `test_ac14_store_error_on_complete_raises_by_default` | T, F | Pass |
+| AC-16 | `test_ac16_ttl_set_only_when_configured` (D; create, takeover, complete, complete-creates; a read `ttl` is dropped when `ttl_seconds` is 0) | T, F | Pass |
+| AC-20 | `test_ac20_custom_partition_key`, `test_ac20_partition_key_on_takeover_and_missing_record`, `test_ac20_non_string_partition_value` (D) | T, F | Pass |
+| AC-21 | `test_ac21_no_raw_values_in_logs_or_errors` (D; 19 runs covering all 13 claim, complete, and error outcomes, `debug_mode: true`, sentinels in key and partition values, store error messages, and the account key; checks logs, raised errors with traceback, and executor log entries; a deliberate leak was confirmed to fail it) | T, F | Pass |
+| AC-28 | `test_ac28_complete_missing_partition_value` (D; absent and null, raise and `continue_on_error`) | T, F | Pass |
+| AC-30 | `test_ac30_drop_all_returns_empty_list` (D; list, single item, and `handle_content` forwarding `[]`) | T, F | Pass |
 | AC-13 | `test_ac13_store_error_raises_sanitized_by_default`, `test_ac13_unexpected_store_failure_is_sanitized_too` (D) | T, F | Pass |
 | AC-15 | `test_ac15_missing_key_value` (D; 5 variants, raise and `continue_on_error`) | T, F | Pass |
 | AC-17 | `test_ac17_invalid_settings_rejected` (D; 20 variants), `test_ac17_valid_settings_create_executor`, `test_ac17_both_error_flags_false_names_both_settings`, `test_ac17_error_flag_defaults_are_safe` | T, F | Pass |
@@ -290,4 +298,6 @@ Filled progressively: **Run A** (Phases 1–3, 2026-11-16) is recorded below; Ru
 | AC-29 | `test_ac29_invalid_record_fields_are_store_errors` (D; 5 variants, raise and `continue_on_error`) | T, F | Pass |
 | AC-31 | `test_ac31_default_credential_is_managed_identity`, `test_ac31_key_credential_only_when_configured` (D) | T, F | Pass |
 
-**Run A results (2026-11-16, 14:13Z):** `T` = 76 passed (56 in D, 3 in C, 17 existing lookup); `F` = 88 passed, 1 failed (`tests/test_csv_extractor.py::test_tsv_delimiter`, the known upstream failure; baseline on this branch was 29 passed, 1 failed); catalog check prints `True`. Scenarios 1 and 2 pass (SC-001 partially: AC-01 to AC-03, AC-06, AC-23, AC-25, AC-26; AC-04 and AC-05 are Run B).
+**Run A results (2026-11-16, 14:13Z):** `T` = 76 passed; `F` = 88 passed, 1 failed (the known upstream failure; baseline on this branch was 29 passed, 1 failed).
+
+**Final results, Run B (2026-11-16, 14:24Z, T015):** `T` = 96 passed, 0 failed (76 in D, 3 in C, 17 existing lookup tests unchanged); `F` = 108 passed, 1 failed (`tests/test_csv_extractor.py::test_tsv_delimiter`, the known upstream failure; baseline was 29 passed, 1 failed, so 79 new tests); catalog check prints `True`. SC-001: AC-01 to AC-06 and AC-23 to AC-26 pass together. SC-002: AC-10 and AC-21 pass. SC-003: AC-01 (one record write) and AC-06 (one read and one write). SC-004: the existing library tests keep their results. AC-22 (name search) is run by the conductor.

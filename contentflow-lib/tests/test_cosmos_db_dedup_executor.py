@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import re
+import traceback
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -864,3 +865,547 @@ async def test_ac25_complete_create_conflict_only_warns(caplog):
     assert [op[0] for op in _store_ops(store)] == ["point_read", "create_item", "point_read"]
     assert store.items[key_hash]["status"] == "in_progress" and store.items[key_hash]["attempt"] == 2
     assert any("completion_conflict" in message for message in _warnings(caplog))
+
+
+# ---------------------------------------------------------------------------
+# Scenario 3 - takeover of expired claims
+# ---------------------------------------------------------------------------
+
+def _seed_expired(store: FakeStore, key_hash: str, seconds_ago: int = 10, attempt: int = 1, **extra) -> dict:
+    """An ``in_progress`` record whose lease expired ``seconds_ago`` seconds before NOW."""
+    return store.seed(
+        key_hash,
+        status="in_progress",
+        claimed_at=(NOW - timedelta(seconds=LEASE + seconds_ago)).isoformat(),
+        lease_expires_at=(NOW - timedelta(seconds=seconds_ago)).isoformat(),
+        completed_at=None,
+        attempt=attempt,
+        **extra,
+    )
+
+
+async def test_ac04_expired_lease_takeover_increments_attempt():
+    store = FakeStore()
+    key_hash = _key_hash("INC-1")
+    seeded = _seed_expired(store, key_hash, attempt=1)
+
+    out = await _run(_executor(store), _incident("INC-1"))
+
+    assert _result(out) == {"status": "claimed", "reason": "lease_expired_takeover", "key_hash": key_hash}
+    ops = _store_ops(store)
+    assert [op[0] for op in ops] == ["create_item", "point_read", "replace_item"]
+
+    _, item_id, body, etag = ops[2]
+    assert item_id == key_hash
+    assert etag == seeded["_etag"]                      # replaced only if unchanged since it was read
+    assert body["id"] == key_hash and body["key_hash"] == key_hash
+    assert body["status"] == "in_progress"
+    assert body["attempt"] == 2
+    assert body["claimed_at"] == NOW.isoformat()
+    assert body["lease_expires_at"] == (NOW + timedelta(seconds=LEASE)).isoformat()
+    assert body["completed_at"] is None
+    assert not any(prop in body for prop in SYSTEM_PROPERTIES)
+
+    # The new lease is active: another run now sees a duplicate and the record is not changed.
+    taken = copy.deepcopy(store.items[key_hash])
+    again = await _run(_executor(store), _incident("INC-1"))
+    assert _result(again) == {"status": "duplicate", "reason": "in_progress", "key_hash": key_hash}
+    assert store.items[key_hash] == taken
+
+
+async def test_ac04_lease_expiring_exactly_now_is_taken_over():
+    store = FakeStore()
+    key_hash = _key_hash("INC-1")
+    _seed_expired(store, key_hash, seconds_ago=0)      # lease_expires_at == NOW
+
+    out = await _run(_executor(store), _incident("INC-1"))
+
+    assert _result(out)["reason"] == "lease_expired_takeover"
+
+
+async def test_ac04_takeover_requires_a_version_tag():
+    """A takeover is only ever a conditional replace; a record without a version tag is a store error."""
+    store = FakeStore()
+    key_hash = _key_hash("INC-1")
+    _seed_expired(store, key_hash)
+    del store.items[key_hash]["_etag"]
+
+    with pytest.raises(DedupStoreError) as excinfo:
+        await _run(_executor(store), _incident("INC-1"))
+
+    assert str(excinfo.value) == "DedupRecordError status=None"
+    assert store.ops("replace_item") == []
+
+
+async def test_ac10_takeover_respects_store_key_values():
+    sentinel = "INC-RAW-SENTINEL-7731"
+    key_hash = _key_hash(sentinel)
+
+    # Default: raw values are not stored, even when the record being taken over holds some.
+    store = FakeStore()
+    _seed_expired(store, key_hash, key_values={"incident.id": sentinel})
+    await _run(_executor(store), _incident(sentinel))
+    assert "key_values" not in store.ops("replace_item")[0][2]
+
+    # Enabled: the takeover stores them.
+    store = FakeStore()
+    _seed_expired(store, key_hash)
+    await _run(_executor(store, store_key_values=True), _incident(sentinel))
+    assert store.ops("replace_item")[0][2]["key_values"] == {"incident.id": sentinel}
+
+
+async def test_ac05_concurrent_takeover_marks_duplicate():
+    store = FakeStore()
+    key_hash = _key_hash("INC-1")
+    _seed_expired(store, key_hash)
+    other_run = {}
+
+    def another_run_takes_over(s: FakeStore):
+        # Between this run's read and its replace, another run replaces the record (new version tag).
+        other_run.update(
+            s.seed(
+                key_hash,
+                status="in_progress",
+                claimed_at=NOW.isoformat(),
+                lease_expires_at=(NOW + timedelta(seconds=LEASE)).isoformat(),
+                completed_at=None,
+                attempt=2,
+            )
+        )
+
+    store.before("replace_item", another_run_takes_over)
+
+    out = await _run(_executor(store), _incident("INC-1"))
+
+    assert _result(out) == {"status": "duplicate", "reason": "concurrent_takeover", "key_hash": key_hash}
+    assert [op[0] for op in _store_ops(store)] == ["create_item", "point_read", "replace_item"]
+    assert store.items[key_hash] == other_run           # the winner's record is not overwritten
+
+
+async def test_ac24_takeover_not_found_retries_create_once():
+    store = FakeStore()
+    key_hash = _key_hash("INC-1")
+    _seed_expired(store, key_hash)
+    store.before("replace_item", lambda s: s.items.pop(key_hash))   # the record is deleted before the replace
+
+    out = await _run(_executor(store), _incident("INC-1"))
+
+    assert _result(out) == {"status": "claimed", "reason": "new", "key_hash": key_hash}
+    assert [op[0] for op in _store_ops(store)] == [
+        "create_item", "point_read", "replace_item", "create_item",
+    ]
+    assert store.items[key_hash]["attempt"] == 1 and store.items[key_hash]["status"] == "in_progress"
+
+
+async def test_ac24_takeover_not_found_twice_is_conflict_unreadable():
+    store = FakeStore()
+    key_hash = _key_hash("INC-1")
+    _seed_expired(store, key_hash)
+
+    def reseed_expired(s: FakeStore):
+        _seed_expired(s, key_hash)
+
+    # Both takeover attempts find the record gone; the create is retried only once.
+    store.before("replace_item", lambda s: s.items.pop(key_hash))
+    store.before("replace_item", lambda s: s.items.pop(key_hash))
+    store.before("create_item", lambda s: None)
+    store.before("create_item", reseed_expired)
+
+    out = await _run(_executor(store), _incident("INC-1"))
+
+    assert _result(out) == {"status": "duplicate", "reason": "conflict_unreadable", "key_hash": key_hash}
+    assert [op[0] for op in _store_ops(store)] == [
+        "create_item", "point_read", "replace_item", "create_item", "point_read", "replace_item",
+    ]
+    assert store.items == {}
+
+
+# ---------------------------------------------------------------------------
+# Scenario 4 - choose how duplicates, errors, and records behave
+# ---------------------------------------------------------------------------
+
+async def test_ac12_drop_removes_duplicates():
+    store = FakeStore()
+    _seed_completed(store, _key_hash("INC-1"))
+    executor = _executor(store, on_duplicate="drop", max_concurrent=1)
+    duplicate, claimed = _incident("INC-1"), _incident("INC-2")
+
+    out = await _run(executor, [duplicate, claimed])
+
+    assert out == [claimed]
+    assert _result(claimed)["status"] == "claimed"
+
+
+async def test_ac12_drop_keeps_error_results():
+    """Only duplicates are dropped: an item with an error result is not a duplicate."""
+    store = FakeStore()
+    executor = _executor(store, on_duplicate="drop", continue_on_error=True, max_concurrent=1)
+    broken, claimed = _make_content({}), _incident("INC-2")
+
+    out = await _run(executor, [broken, claimed])
+
+    assert out == [broken, claimed]
+    assert _result(broken)["status"] == "error"
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        {"continue_on_error": True},
+        {"continue_on_error": True, "fail_pipeline_on_error": False},
+    ],
+)
+async def test_ac14_store_error_continue_marks_error(flags):
+    store = FakeStore()
+    store.queue_error(
+        "create_item",
+        cosmos_exceptions.CosmosHttpResponseError(status_code=503, message="ERRSENTINEL-message"),
+    )
+    executor = _executor(store, max_concurrent=1, **flags)
+    failing, healthy = _incident("INC-1"), _incident("INC-2")
+
+    out = await _run(executor, [failing, healthy])
+
+    # The failed item passes as "error" and is not claimed; the rest of the batch is unaffected.
+    assert out == [failing, healthy]
+    assert _result(failing) == {"status": "error", "reason": "store_error", "key_hash": _key_hash("INC-1")}
+    assert _result(healthy)["status"] == "claimed"
+    condition = "data.dedup.status == 'claimed'"
+    assert executor.evaluate_condition(failing, condition) is False
+    assert executor.evaluate_condition(healthy, condition) is True
+
+    # The failure stays visible on the item, as the error type and status code only.
+    failed_log = failing.executor_logs[-1]
+    assert failed_log.status == "failed"
+    assert failed_log.errors == ["CosmosHttpResponseError status=503"]
+    assert "ERRSENTINEL" not in repr(failed_log)
+    assert healthy.executor_logs[-1].status == "completed"
+    assert store.closed is True
+
+
+async def test_ac14_store_error_on_complete_continue_marks_error():
+    store = FakeStore()
+    store.queue_error(
+        "point_read",
+        cosmos_exceptions.CosmosHttpResponseError(status_code=500, message="ERRSENTINEL-message"),
+    )
+    item = _claimed_item("INC-1")
+
+    out = await _run(_complete_executor(store, continue_on_error=True), item)
+
+    assert _result(out) == {"status": "error", "reason": "store_error", "key_hash": _key_hash("INC-1")}
+    assert out.executor_logs[-1].status == "failed"
+    assert out.executor_logs[-1].errors == ["CosmosHttpResponseError status=500"]
+    assert store.ops("replace_item") == [] and store.ops("create_item") == []
+
+
+async def test_ac14_store_error_on_complete_raises_by_default():
+    store = FakeStore()
+    store.queue_error(
+        "point_read",
+        cosmos_exceptions.CosmosHttpResponseError(status_code=500, message="ERRSENTINEL-message"),
+    )
+
+    with pytest.raises(DedupStoreError) as excinfo:
+        await _run(_complete_executor(store), _claimed_item("INC-1"))
+
+    assert str(excinfo.value) == "CosmosHttpResponseError status=500"
+
+
+async def test_ac16_ttl_set_only_when_configured():
+    key_hash = _key_hash("INC-1")
+
+    # Configured: records created, taken over, and completed carry the ttl.
+    store = FakeStore()
+    item = _incident("INC-1")
+    await _run(_executor(store, ttl_seconds=300), item)
+    assert store.ops("create_item")[0][1]["ttl"] == 300
+    await _run(_complete_executor(store, ttl_seconds=300), item)
+    assert store.ops("replace_item")[0][2]["ttl"] == 300
+
+    store = FakeStore()
+    _seed_expired(store, key_hash)
+    await _run(_executor(store, ttl_seconds=300), _incident("INC-1"))
+    assert store.ops("replace_item")[0][2]["ttl"] == 300
+
+    store = FakeStore()
+    await _run(_complete_executor(store, ttl_seconds=300), _claimed_item("INC-1"))   # missing record: created
+    assert store.ops("create_item")[0][1]["ttl"] == 300
+
+    # Not configured (0, the default): no ttl is written, even if the record that was read had one.
+    store = FakeStore()
+    await _run(_executor(store), _incident("INC-1"))
+    assert "ttl" not in store.ops("create_item")[0][1]
+
+    store = FakeStore()
+    _seed_expired(store, key_hash, ttl=999)
+    await _run(_executor(store), _incident("INC-1"))
+    assert "ttl" not in store.ops("replace_item")[0][2]
+
+    store = FakeStore()
+    store.seed(
+        key_hash,
+        status="in_progress",
+        claimed_at=NOW.isoformat(),
+        lease_expires_at=(NOW + timedelta(seconds=LEASE)).isoformat(),
+        completed_at=None,
+        attempt=1,
+        ttl=999,
+    )
+    await _run(_complete_executor(store), _claimed_item("INC-1"))
+    assert "ttl" not in store.ops("replace_item")[0][2]
+
+    store = FakeStore()
+    await _run(_complete_executor(store), _claimed_item("INC-1"))                    # missing record: created
+    assert "ttl" not in store.ops("create_item")[0][1]
+
+
+def _site_settings(**overrides) -> dict:
+    settings = {
+        "key_fields": ["incident.id", "site.code"],
+        "partition_key_path": "/siteCode",
+        "partition_key_field": "site.code",
+    }
+    settings.update(overrides)
+    return settings
+
+
+def _site_incident(incident_id: str = "INC-1", site="S1") -> Content:
+    return _make_content({"incident": {"id": incident_id}, "site": {"code": site}})
+
+
+def _partition_values(store: FakeStore) -> list:
+    return [op[2] for op in store.ops("point_read")]
+
+
+async def test_ac20_custom_partition_key():
+    store = FakeStore()
+    key_hash = _key_hash("INC-1", "S1")
+    item = _site_incident("INC-1", "S1")
+
+    claimed = await _run(_executor(store, **_site_settings()), item)
+
+    # The record carries the partition property; the result carries the value for complete.
+    assert _result(claimed) == {"status": "claimed", "reason": "new", "key_hash": key_hash, "partition_key": "S1"}
+    body = store.ops("create_item")[0][1]
+    assert body["id"] == key_hash and body["siteCode"] == "S1"
+
+    # complete (which needs only the path, not the key fields) uses the partition value of the result.
+    store.calls.clear()
+    completed = await _run(_complete_executor(store, partition_key_path="/siteCode"), item)
+    assert _result(completed) == {
+        "status": "completed", "reason": "completed", "key_hash": key_hash, "partition_key": "S1",
+    }
+    assert _partition_values(store) == ["S1"]
+    replaced = store.ops("replace_item")[0][2]
+    assert replaced["siteCode"] == "S1" and replaced["status"] == "completed"
+
+    # A later claim reads the conflicting record in the same partition.
+    store.calls.clear()
+    again = await _run(_executor(store, **_site_settings()), _site_incident("INC-1", "S1"))
+    assert _result(again)["reason"] == "completed" and _result(again)["partition_key"] == "S1"
+    assert _partition_values(store) == ["S1"]
+
+
+async def test_ac20_partition_key_on_takeover_and_missing_record():
+    # Takeover: the record is read in its partition, and the replacement keeps the property.
+    store = FakeStore()
+    key_hash = _key_hash("INC-1", "S1")
+    _seed_expired(store, key_hash, siteCode="S1")
+    out = await _run(_executor(store, **_site_settings()), _site_incident("INC-1", "S1"))
+    assert _result(out)["reason"] == "lease_expired_takeover" and _result(out)["partition_key"] == "S1"
+    assert _partition_values(store) == ["S1"]
+    assert store.ops("replace_item")[0][2]["siteCode"] == "S1"
+
+    # complete creating a missing record puts it in the partition of the claim result.
+    store = FakeStore()
+    await _run(_complete_executor(store, partition_key_path="/siteCode"), _claimed_site_item("INC-1", "S1"))
+    assert store.ops("create_item")[0][1]["siteCode"] == "S1"
+    assert _partition_values(store) == ["S1"]
+
+
+async def test_ac20_non_string_partition_value():
+    store = FakeStore()
+    out = await _run(_executor(store, **_site_settings()), _site_incident("INC-1", 42))
+
+    assert _result(out)["partition_key"] == 42
+    assert store.ops("create_item")[0][1]["siteCode"] == 42
+    assert _result(out)["key_hash"] == _key_hash("INC-1", 42)
+
+
+def _claimed_site_item(incident_id: str, site) -> Content:
+    item = _site_incident(incident_id, site)
+    item.data["dedup"] = {
+        "status": "claimed",
+        "reason": "new",
+        "key_hash": _key_hash(incident_id, site),
+        "partition_key": site,
+    }
+    return item
+
+
+async def test_ac28_complete_missing_partition_value():
+    key_hash = _key_hash("INC-1", "S1")
+
+    for result in (
+        {"status": "claimed", "reason": "new", "key_hash": key_hash},                          # no partition_key
+        {"status": "claimed", "reason": "new", "key_hash": key_hash, "partition_key": None},   # empty partition_key
+    ):
+        # Default: raised, and no record is read or written.
+        store = FakeStore()
+        with pytest.raises(MissingKeyError) as excinfo:
+            await _run(
+                _complete_executor(store, partition_key_path="/siteCode"),
+                _make_content({"dedup": dict(result)}),
+            )
+        assert "dedup.partition_key" in str(excinfo.value)
+        assert _store_ops(store) == []
+
+        # continue_on_error: the item passes with an error result.
+        store = FakeStore()
+        out = await _run(
+            _complete_executor(store, partition_key_path="/siteCode", continue_on_error=True),
+            _make_content({"dedup": dict(result)}),
+        )
+        assert _result(out) == {"status": "error", "reason": "missing_key", "key_hash": key_hash}
+        assert _store_ops(store) == []
+
+
+async def test_ac30_drop_all_returns_empty_list():
+    store = FakeStore()
+    for incident_id in ("INC-1", "INC-2"):
+        _seed_completed(store, _key_hash(incident_id))
+    executor = _executor(store, on_duplicate="drop")
+
+    assert await _run(executor, [_incident("INC-1"), _incident("INC-2")]) == []
+    assert await _run(executor, _incident("INC-1")) == []             # a single duplicate item
+
+    # The workflow handler forwards the empty list downstream (the pipeline then shows its input).
+    ctx = AsyncMock()
+    await executor.handle_content([_incident("INC-1"), _incident("INC-2")], ctx)
+    ctx.send_message.assert_awaited_once_with([])
+
+
+KEY_SENTINEL = "KEYSENTINEL-5f3a"
+PARTITION_SENTINEL = "PARTSENTINEL-9c1d"
+ERROR_SENTINEL = "ERRSENTINEL-77aa"
+ACCOUNT_KEY_SENTINEL = "ACCKEYSENTINEL-0b2e"
+SENTINELS = (KEY_SENTINEL, PARTITION_SENTINEL, ERROR_SENTINEL, ACCOUNT_KEY_SENTINEL)
+
+
+async def test_ac21_no_raw_values_in_logs_or_errors(caplog):
+    caplog.set_level(logging.DEBUG)
+    raised: list = []
+    items: list = []
+    outcomes: set = set()
+    key_hash = _key_hash(KEY_SENTINEL, PARTITION_SENTINEL, prefix="p")
+
+    def store_error(code: int = 500):
+        return cosmos_exceptions.CosmosHttpResponseError(status_code=code, message=ERROR_SENTINEL)
+
+    def expired(s: FakeStore):
+        _seed_expired(s, key_hash, siteCode=PARTITION_SENTINEL, key_values={"incident.id": KEY_SENTINEL})
+
+    def active(s: FakeStore):
+        s.seed(
+            key_hash,
+            status="in_progress",
+            claimed_at=NOW.isoformat(),
+            lease_expires_at=(NOW + timedelta(seconds=LEASE)).isoformat(),
+            completed_at=None,
+            attempt=1,
+            siteCode=PARTITION_SENTINEL,
+        )
+
+    async def go(store: FakeStore, content: Content, operation: str = "claim", **overrides):
+        settings = _site_settings(
+            key_prefix="p",
+            debug_mode=True,
+            credential_type="key",
+            cosmos_key=ACCOUNT_KEY_SENTINEL,
+            store_key_values=True,
+            operation=operation,
+        )
+        settings.update(overrides)
+        executor = _executor(store, **settings)
+        items.append(content)
+        try:
+            await _run(executor, content)
+            outcomes.add((content.data["dedup"]["status"], content.data["dedup"]["reason"]))
+        except Exception as exc:  # the raised errors are inspected below
+            raised.append(exc)
+            outcomes.add(type(exc).__name__)
+
+    def fresh() -> Content:
+        return _site_incident(KEY_SENTINEL, PARTITION_SENTINEL)
+
+    def claimed() -> Content:
+        item = _claimed_site_item(KEY_SENTINEL, PARTITION_SENTINEL)
+        item.data["dedup"]["key_hash"] = key_hash        # the hash the claim step (prefix "p") would have recorded
+        return item
+
+    # --- claim outcomes ---
+    await go(FakeStore(), fresh())                                                   # claimed / new
+    store = FakeStore(); active(store); await go(store, fresh())                     # duplicate / in_progress
+    store = FakeStore(); _seed_completed(store, key_hash); await go(store, fresh())  # duplicate / completed
+    store = FakeStore()
+    store.queue_error("create_item", cosmos_exceptions.CosmosResourceExistsError(status_code=409, message=ERROR_SENTINEL))
+    await go(store, fresh())                                                         # duplicate / conflict_unreadable
+    store = FakeStore(); expired(store); await go(store, fresh())                    # claimed / lease_expired_takeover
+    store = FakeStore(); expired(store)
+    store.before("replace_item", active)
+    await go(store, fresh())                                                         # duplicate / concurrent_takeover
+    store = FakeStore(); store.queue_error("create_item", store_error())
+    await go(store, fresh())                                                         # raised
+    store = FakeStore(); store.queue_error("create_item", store_error(409))
+    await go(store, fresh(), continue_on_error=True)                                 # error / store_error
+    store = FakeStore(); store.seed(key_hash, status="bogus")
+    await go(store, fresh())                                                         # raised (invalid record)
+    store = FakeStore(); store.seed(key_hash, status="bogus")
+    await go(store, fresh(), continue_on_error=True)                                 # error / store_error
+    await go(FakeStore(), _make_content({"site": {"code": PARTITION_SENTINEL}}))     # raised (missing key)
+    await go(FakeStore(), _make_content({"site": {"code": PARTITION_SENTINEL}}), continue_on_error=True)
+
+    # --- complete outcomes ---
+    store = FakeStore(); active(store); await go(store, claimed(), "complete")       # completed / completed
+    await go(FakeStore(), claimed(), "complete")                                     # completed / missing_item_created
+    store = FakeStore(); store.before("create_item", active)
+    await go(store, claimed(), "complete")                                           # completed / completion_conflict
+    store = FakeStore(); store.queue_error("point_read", store_error())
+    await go(store, claimed(), "complete")                                           # raised
+    store = FakeStore(); store.queue_error("point_read", store_error())
+    await go(store, claimed(), "complete", continue_on_error=True)                   # error / store_error
+    broken = claimed(); del broken.data["dedup"]["partition_key"]
+    await go(FakeStore(), broken, "complete")                                        # raised (missing partition value)
+    broken = claimed(); del broken.data["dedup"]["partition_key"]
+    await go(FakeStore(), broken, "complete", continue_on_error=True)
+
+    # The scenarios exercised every outcome; logging and raised errors may not carry a raw value or a secret.
+    assert outcomes == {
+        ("claimed", "new"), ("claimed", "lease_expired_takeover"),
+        ("duplicate", "in_progress"), ("duplicate", "completed"),
+        ("duplicate", "conflict_unreadable"), ("duplicate", "concurrent_takeover"),
+        ("completed", "completed"), ("completed", "missing_item_created"),
+        ("completed", "completion_conflict"),
+        ("error", "store_error"), ("error", "missing_key"),
+        "DedupStoreError", "MissingKeyError",
+    }
+    assert len(raised) == 5 and len(items) == 19
+    assert any("key_hash=" in record.getMessage() for record in caplog.records)
+    assert any(record.levelno == logging.DEBUG for record in caplog.records)
+
+    for sentinel in SENTINELS:
+        assert sentinel not in caplog.text
+    for text in ("lease_expires_at", "claimed_at", "completed_at", "key_values", "siteCode"):
+        assert text not in caplog.text                       # record bodies are never logged
+
+    for error in raised:
+        rendered = str(error) + repr(error) + "".join(traceback.format_exception(error))
+        for sentinel in SENTINELS:
+            assert sentinel not in rendered
+        assert error.__cause__ is None
+
+    for content in items:
+        for entry in content.executor_logs:
+            for sentinel in SENTINELS:
+                assert sentinel not in entry.model_dump_json()

@@ -340,9 +340,6 @@ class CosmosDBDedupExecutor(ParallelExecutor):
             result = await asyncio.wait_for(
                 self._execute(connector, content, state), timeout=self.timeout_secs
             )
-        except NotImplementedError:
-            # TEMPORARY (removed with T010 and T012): an unimplemented branch is not a store error.
-            raise
         except Exception as exc:
             return self._handle_failure(content, start, state, exc)
 
@@ -469,16 +466,37 @@ class CosmosDBDedupExecutor(ParallelExecutor):
     # Record helpers
     # ------------------------------------------------------------------
 
-    def _result(self, status: str, reason: str, key_hash: str) -> Dict[str, Any]:
-        """The decision written to ``content.data[output_field]``."""
-        return {"status": status, "reason": reason, "key_hash": key_hash}
+    def _result(
+        self,
+        status: str,
+        reason: str,
+        key_hash: str,
+        partition_key: Any = None,
+    ) -> Dict[str, Any]:
+        """
+        The decision written to ``content.data[output_field]``.
 
-    def _require_id_partition(self) -> None:
-        """TEMPORARY (removed with T012): custom partition keys are not implemented yet."""
+        With a partition key path other than ``/id`` it also carries the partition value, which
+        ``complete`` uses to address the record.
+        """
+        result: Dict[str, Any] = {"status": status, "reason": reason, "key_hash": key_hash}
         if self.partition_key_path != "/id":
-            raise NotImplementedError("Custom partition keys are implemented by T012.")
+            result["partition_key"] = partition_key
+        return result
 
-    def _new_record(self, key_hash: str, key_values: Dict[str, Any], now: datetime) -> Dict[str, Any]:
+    def _partition_value(self, key_hash: str, key_values: Dict[str, Any]) -> Any:
+        """The partition key value of a record: its id, or the value of ``partition_key_field``."""
+        if self.partition_key_path == "/id":
+            return key_hash
+        return key_values[self.partition_key_field]
+
+    def _new_record(
+        self,
+        key_hash: str,
+        key_values: Dict[str, Any],
+        partition_key: Any,
+        now: datetime,
+    ) -> Dict[str, Any]:
         """The record created by a first claim: ``in_progress``, attempt 1, with a lease."""
         body: Dict[str, Any] = {
             "id": key_hash,
@@ -489,11 +507,46 @@ class CosmosDBDedupExecutor(ParallelExecutor):
             "completed_at": None,
             "attempt": 1,
         }
+        if self.partition_key_path != "/id":
+            body[self._pk_property] = partition_key
         if self.ttl_seconds > 0:
             body["ttl"] = self.ttl_seconds
         if self.store_key_values:
             body["key_values"] = dict(key_values)
         return body
+
+    def _takeover_record(
+        self,
+        record: Dict[str, Any],
+        key_values: Dict[str, Any],
+        partition_key: Any,
+        now: datetime,
+    ) -> Dict[str, Any]:
+        """The record that replaces an expired claim: attempt + 1, new claim time and lease."""
+        body = {k: v for k, v in record.items() if k not in _SYSTEM_PROPERTIES}
+        previous_attempt = record.get("attempt")
+        body["status"] = STATUS_IN_PROGRESS
+        body["claimed_at"] = now.isoformat()
+        body["lease_expires_at"] = (now + timedelta(seconds=self.lease_seconds)).isoformat()
+        body["completed_at"] = None
+        body["attempt"] = previous_attempt + 1 if _is_int(previous_attempt) else 2
+        if self.partition_key_path != "/id":
+            body[self._pk_property] = partition_key
+        self._apply_ttl(body)
+        # Raw key values only when enabled, whatever the replaced record held.
+        if self.store_key_values:
+            body["key_values"] = dict(key_values)
+        else:
+            body.pop("key_values", None)
+        return body
+
+    @staticmethod
+    def _version_tag(record: Dict[str, Any]) -> str:
+        """The version tag a takeover is conditioned on; without it a takeover would be unconditional."""
+        etag = record.get("_etag")
+        if not isinstance(etag, str) or not etag:
+            raise DedupRecordError("record has no version tag")
+        return etag
 
     @staticmethod
     def _parse_time(value: Any) -> datetime:
@@ -528,10 +581,11 @@ class CosmosDBDedupExecutor(ParallelExecutor):
         self,
         connector: CosmosNoSQLConnector,
         key_hash: str,
+        partition_key: Any,
     ) -> Optional[Dict[str, Any]]:
         """Read the record that caused a conflict; read twice before giving up (not found)."""
         for _ in range(2):
-            record = await connector.point_read(key_hash, key_hash)
+            record = await connector.point_read(key_hash, partition_key)
             if record is not None:
                 return record
         return None
@@ -549,32 +603,56 @@ class CosmosDBDedupExecutor(ParallelExecutor):
         """
         Claim the item's key.
 
-        A claim is obtained only by an atomic create (a conflict means a record exists).  The
-        existing record then decides: completed or active lease -> duplicate.
+        A claim is obtained only through an atomic write: a create of a new record, or a replace
+        conditioned on the version that was read.  A conflict on the create means a record exists,
+        and the record decides:
+
+        - completed, or ``in_progress`` with an active lease -> duplicate;
+        - ``in_progress`` with an expired lease -> take it over (attempt + 1, new lease); if the
+          conditional replace fails its precondition another run won -> duplicate;
+        - the record is gone before the replace (not found) -> start over once, from the create.
         """
-        self._require_id_partition()
         key_hash, key_values = self._build_key(content)
         state["key_hash"] = key_hash
+        partition_key = self._partition_value(key_hash, key_values)
         now = self._utcnow()
 
-        try:
-            await connector.create_item(self._new_record(key_hash, key_values, now))
-            return self._result(RESULT_CLAIMED, "new", key_hash)
-        except cosmos_exceptions.CosmosResourceExistsError:
-            pass  # a record exists: it decides
+        def result(status: str, reason: str) -> Dict[str, Any]:
+            return self._result(status, reason, key_hash, partition_key)
 
-        record = await self._read_after_conflict(connector, key_hash)
-        if record is None:
-            return self._result(RESULT_DUPLICATE, "conflict_unreadable", key_hash)
+        for pass_number in (1, 2):
+            try:
+                await connector.create_item(self._new_record(key_hash, key_values, partition_key, now))
+                return result(RESULT_CLAIMED, "new")
+            except cosmos_exceptions.CosmosResourceExistsError:
+                pass  # a record exists: it decides
 
-        status, lease_expires_at = self._validate_record(record)
-        if status == STATUS_COMPLETED:
-            return self._result(RESULT_DUPLICATE, "completed", key_hash)
-        if lease_expires_at > now:
-            return self._result(RESULT_DUPLICATE, "in_progress", key_hash)
+            record = await self._read_after_conflict(connector, key_hash, partition_key)
+            if record is None:
+                return result(RESULT_DUPLICATE, "conflict_unreadable")
 
-        # Expired lease: takeover with a conditional replace (T010).
-        raise NotImplementedError("Takeover of an expired claim is implemented by T010.")
+            status, lease_expires_at = self._validate_record(record)
+            if status == STATUS_COMPLETED:
+                return result(RESULT_DUPLICATE, "completed")
+            if lease_expires_at > now:
+                return result(RESULT_DUPLICATE, "in_progress")
+
+            # Expired lease: take over with a replace conditioned on the version that was read.
+            try:
+                await connector.replace_item(
+                    key_hash,
+                    self._takeover_record(record, key_values, partition_key, now),
+                    etag=self._version_tag(record),
+                )
+                return result(RESULT_CLAIMED, "lease_expired_takeover")
+            except cosmos_exceptions.CosmosAccessConditionFailedError:
+                return result(RESULT_DUPLICATE, "concurrent_takeover")
+            except cosmos_exceptions.CosmosResourceNotFoundError:
+                if pass_number == 1:
+                    continue  # the record was deleted before the replace: start over from the create
+                return result(RESULT_DUPLICATE, "conflict_unreadable")
+
+        raise AssertionError("unreachable: the second pass always returns")  # pragma: no cover
 
     async def _complete(
         self,
@@ -594,22 +672,33 @@ class CosmosDBDedupExecutor(ParallelExecutor):
         if not isinstance(current, dict) or current.get("status") != RESULT_CLAIMED:
             return None
 
-        self._require_id_partition()
         key_hash = current.get("key_hash")
         if not isinstance(key_hash, str) or not key_hash:
             raise MissingKeyError(f"{self.output_field}.key_hash")
         state["key_hash"] = key_hash
+        if self.partition_key_path == "/id":
+            partition_key: Any = key_hash
+        else:
+            # The claim step carried the partition value in its result.
+            partition_key = current.get("partition_key")
+            if partition_key is None:
+                raise MissingKeyError(f"{self.output_field}.partition_key")
         now = self._utcnow()
 
-        record = await connector.point_read(key_hash, key_hash)
+        def result(reason: str) -> Dict[str, Any]:
+            return self._result(RESULT_COMPLETED, reason, key_hash, partition_key)
+
+        record = await connector.point_read(key_hash, partition_key)
         if record is not None:
             body = {k: v for k, v in record.items() if k not in _SYSTEM_PROPERTIES}
             body["status"] = STATUS_COMPLETED
             body["completed_at"] = now.isoformat()
+            if self.partition_key_path != "/id":
+                body[self._pk_property] = partition_key
             self._apply_ttl(body)
             try:
                 await connector.replace_item(key_hash, body)
-                return self._result(RESULT_COMPLETED, "completed", key_hash)
+                return result("completed")
             except cosmos_exceptions.CosmosResourceNotFoundError:
                 pass  # the record vanished between the read and the replace: treat as missing
 
@@ -624,11 +713,13 @@ class CosmosDBDedupExecutor(ParallelExecutor):
             "completed_at": now.isoformat(),
             "attempt": 1,
         }
+        if self.partition_key_path != "/id":
+            body[self._pk_property] = partition_key
         self._apply_ttl(body)
         try:
             await connector.create_item(body)
         except cosmos_exceptions.CosmosResourceExistsError:
-            existing = await connector.point_read(key_hash, key_hash)
+            existing = await connector.point_read(key_hash, partition_key)
             existing_status = existing.get("status") if isinstance(existing, dict) else None
             logger.warning(
                 f"[{self.id}] complete: reason=completion_conflict key_hash={key_hash[:16]} — a record "
@@ -636,13 +727,13 @@ class CosmosDBDedupExecutor(ParallelExecutor):
                 f"{existing_status if existing_status in (STATUS_IN_PROGRESS, STATUS_COMPLETED) else 'unknown'}); "
                 f"left unchanged"
             )
-            return self._result(RESULT_COMPLETED, "completion_conflict", key_hash)
+            return result("completion_conflict")
 
         logger.warning(
             f"[{self.id}] complete: reason=missing_item_created key_hash={key_hash[:16]} — the claim "
             f"record was missing; a completed record was created"
         )
-        return self._result(RESULT_COMPLETED, "missing_item_created", key_hash)
+        return result("missing_item_created")
 
     def _apply_ttl(self, body: Dict[str, Any]) -> None:
         """Set ``ttl`` when configured; otherwise make sure a copied ``ttl`` is not written back."""

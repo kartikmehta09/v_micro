@@ -174,6 +174,7 @@ ContentFlow includes **40+ pre-built executors** organized in `executor_catalog.
 - `parallel_executor` - Execute multiple paths concurrently
 - `web_scraping_executor` - Extract web content with Playwright
 - `pass_through` - Identity operation (for debugging)
+- `cosmos_db_dedup` - Run an external side effect once per business key (claim with a lease → side effect → complete, with a `complete` condition on the side effect's success field); `lease_seconds` must exceed the claim-to-complete time, and `lease_seconds` plus the receive-to-claim delay must stay below the worker's 300 s queue visibility timeout, so run the worker with `QUEUE_MAX_MESSAGES=1`
 
 **Storage & Output:**
 - `azure_blob_writer` - Write to Blob Storage

@@ -42,21 +42,21 @@ Tests are written before the code they cover, and must fail for the right reason
 
 ### Phase 4 — Scenario 3: takeover of expired claims (P1)
 
-- [ ] T009 [US3] [AC-04] [AC-05] [AC-24] Write `test_ac04_expired_lease_takeover_increments_attempt` (asserts `etag` passed, `attempt` + 1, system properties stripped), `test_ac05_concurrent_takeover_marks_duplicate` (412), `test_ac24_takeover_not_found_retries_create_once` in `D` — verify: fail before T010
-- [ ] T010 [US3] [FR-004] Implement the takeover branch (new lease, conditional replace, 412 → `concurrent_takeover`, 404 → second pass once, then `conflict_unreadable`) in `E` — verify: T009 tests pass
+- [x] T009 [US3] [AC-04] [AC-05] [AC-24] Write `test_ac04_expired_lease_takeover_increments_attempt` (asserts `etag` passed, `attempt` + 1, system properties stripped), `test_ac05_concurrent_takeover_marks_duplicate` (412), `test_ac24_takeover_not_found_retries_create_once` in `D` — verify: fail before T010
+- [x] T010 [US3] [FR-004] Implement the takeover branch (new lease, conditional replace, 412 → `concurrent_takeover`, 404 → second pass once, then `conflict_unreadable`) in `E` — verify: T009 tests pass
 
 **Checkpoint:** SC-001 — AC-01 to AC-06 and AC-23 to AC-26 pass together.
 
 ### Phase 5 — Scenario 4: duplicates, errors, records (P2)
 
-- [ ] T011 [US4] [AC-12] [AC-14] [AC-16] [AC-20] [AC-21] [AC-28] [AC-30] Write `test_ac12_drop_removes_duplicates`, `test_ac14_store_error_continue_marks_error`, `test_ac16_ttl_set_only_when_configured`, `test_ac20_custom_partition_key`, `test_ac21_no_raw_values_in_logs_or_errors` (through `process_input`, sentinels in values and in store error messages), `test_ac28_complete_missing_partition_value`, `test_ac30_drop_all_returns_empty_list` in `D` — verify: fail where behavior is missing
-- [ ] T012 [US4] [FR-003] [FR-006] [FR-007] [FR-008] [FR-010] Complete `continue_on_error` results, the `ttl` rule on create/takeover/complete, partition value in the result and its use by `complete`, and the logging rules in `E` — verify: `<pytest> tests/test_cosmos_db_dedup_executor.py -q` all pass
+- [x] T011 [US4] [AC-12] [AC-14] [AC-16] [AC-20] [AC-21] [AC-28] [AC-30] Write `test_ac12_drop_removes_duplicates`, `test_ac14_store_error_continue_marks_error`, `test_ac16_ttl_set_only_when_configured`, `test_ac20_custom_partition_key`, `test_ac21_no_raw_values_in_logs_or_errors` (through `process_input`, sentinels in values and in store error messages), `test_ac28_complete_missing_partition_value`, `test_ac30_drop_all_returns_empty_list` in `D` — verify: fail where behavior is missing
+- [x] T012 [US4] [FR-003] [FR-006] [FR-007] [FR-008] [FR-010] Complete `continue_on_error` results, the `ttl` rule on create/takeover/complete, partition value in the result and its use by `complete`, and the logging rules in `E` — verify: `<pytest> tests/test_cosmos_db_dedup_executor.py -q` all pass
 
 ### Phase 6 — Polish and cross-cutting
 
-- [ ] T013 [P] [SUPPORT] [FR-011] Add one line for `cosmos_db_dedup` (claim → side effect → complete with a success condition; lease rule with `QUEUE_MAX_MESSAGES=1`) under "Built-In Executors → Routing & Control" in `contentflow-lib/README.md`; re-read the catalog description against plan 4.1 — verify: review; generic wording only
-- [ ] T014 [SUPPORT] [AC-22] Hand over to the conductor for the name search: `rg -i` over the worktree with the name list kept outside the repository — verify: conductor reports no matches
-- [ ] T015 [SUPPORT] [AC-19] [SC-004] Run the validation plan (plan section 6) and fill the AC evidence table in `plan.md` — verify: targeted tests pass; full suite = 29 + new passed, only `test_csv_extractor.py::test_tsv_delimiter` failing; catalog check prints `True`
+- [x] T013 [P] [SUPPORT] [FR-011] Add one line for `cosmos_db_dedup` (claim → side effect → complete with a success condition; lease rule with `QUEUE_MAX_MESSAGES=1`) under "Built-In Executors → Routing & Control" in `contentflow-lib/README.md`; re-read the catalog description against plan 4.1 — verify: review; generic wording only
+- [x] T014 [SUPPORT] [AC-22] Hand over to the conductor for the name search: `rg -i` over the worktree with the name list kept outside the repository — verify: conductor reports no matches
+- [x] T015 [SUPPORT] [AC-19] [SC-004] Run the validation plan (plan section 6) and fill the AC evidence table in `plan.md` — verify: targeted tests pass; full suite = 29 + new passed, only `test_csv_extractor.py::test_tsv_delimiter` failing; catalog check prints `True`
 
 ## Dependencies
 
