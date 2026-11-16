@@ -82,7 +82,7 @@ A platform team that provisions the Service Bus resources with the ContentFlow T
 - Content checks and a blob reference both configured → content checks run first; a message failing them is rejected with `ContentValidationFailed` → AC-01.
 - Dead-lettering itself fails (lock lost) → the message is redelivered, as today → AC-01.
 - `SERVICE_BUS_DUPLICATE_DETECTION_WINDOW` set while detection is disabled → ignored; the queues keep their existing properties → AC-14.
-- Detection enabled on queues that already exist without it → the platform does not change an existing queue's setting; the guides explain how to recreate the queues or use new queue names → AC-18.
+- Detection switched on (or back off) for queues that already exist with the other setting → provisioning fails with Bad Request, sub code 40000 ("The value for the 'requiresDuplicateDetection' property of an existing Queue(or Topic) can't be changed", Microsoft Learn, Service Bus Resource Manager exceptions); the guides explain how to revert the azd value or recreate the queues or use new queue names → AC-18. (Corrected by the conductor on 2026-11-16 after the pre-review; behavior of the deployment unchanged.)
 
 ## 4. Functional requirements
 

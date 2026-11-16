@@ -7,6 +7,10 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from jsonschema.validators import validator_for
+from referencing import Registry
+from referencing.exceptions import Unresolvable
+
 from contentflow.executors.azure_service_bus_input import AzureServiceBusInputExecutor
 from contentflow.executors.executor_registry import ExecutorRegistry
 
@@ -532,6 +536,10 @@ def _new_executor(**settings) -> AzureServiceBusInputExecutor:
         {"title": _SENTINEL, "properties": {"a": {"$ref": "#/$defs/absent"}}},
         {"title": _SENTINEL, "properties": {"a": {"$ref": "#unknownanchor"}}},
         {"title": _SENTINEL, "properties": {"a": {"$ref": "other.json#/x"}}},
+        {"$schema": ["x", _SENTINEL]},
+        {"$schema": 5, "title": _SENTINEL},
+        {"$schema": {"a": _SENTINEL}},
+        {"title": _SENTINEL, "$defs": {"unused": {"$ref": "#/nowhere"}}},
     ],
     ids=[
         "invalid-json-text",
@@ -542,6 +550,10 @@ def _new_executor(**settings) -> AzureServiceBusInputExecutor:
         "missing-local-ref",
         "unknown-anchor",
         "relative-ref",
+        "schema-keyword-list",
+        "schema-keyword-number",
+        "schema-keyword-object",
+        "unresolvable-ref-in-unused-def",
     ],
 )
 async def test_checks_ac07_invalid_json_schema_fails_init(schema):
@@ -607,6 +619,98 @@ async def test_checks_ac08_required_fields_list_and_comma_text():
     assert from_text.required_fields == [["incident", "id"], ["severity"]]
     assert _new_executor().required_fields == []
     assert _new_executor(required_fields=[]).required_fields == []
+
+
+def _validation_raises_referencing_error(schema, instance) -> bool:
+    """True when validating the instance with jsonschema (no remote retrieval) fails to resolve a reference."""
+    validator = validator_for(schema)(schema, registry=Registry())
+    try:
+        list(validator.iter_errors(instance))
+    except Exception as e:
+        assert isinstance(e.__cause__, Unresolvable)
+        return True
+    return False
+
+
+_ANCHOR_IN_NESTED_ID = {
+    "properties": {
+        "p": {
+            "$id": "https://example.invalid/sub",
+            "$defs": {"x": {"$anchor": "a", "type": "string"}},
+            "$ref": "#a",
+        }
+    }
+}
+_ANCHOR_IN_UNKNOWN_KEYWORD = {"properties": {"p": {"$ref": "#z"}}, "x-ext": {"$anchor": "z"}}
+_POINTER_FROM_DEF_WITH_ID = {
+    "$defs": {
+        "t": {"type": "string"},
+        "u": {"$id": "https://example.invalid/u", "$ref": "#/$defs/t"},
+    },
+    "properties": {"p": {"$ref": "#/$defs/u"}},
+}
+_POINTER_INSIDE_DEF_WITH_ID = {
+    "$defs": {
+        "u": {
+            "$id": "https://example.invalid/u",
+            "$defs": {"t": {"type": "string"}},
+            "$ref": "#/$defs/t",
+        },
+    },
+    "properties": {"p": {"$ref": "#/$defs/u"}},
+}
+_BAD_REF_IN_UNKNOWN_KEYWORD_TARGET = {
+    "properties": {"p": {"$ref": "#/x-ext/s"}},
+    "x-ext": {"s": {"$ref": "#/nowhere"}},
+}
+_REF_SHAPED_DATA = {
+    "properties": {
+        "$ref": {"type": "string"},
+        "k": {"enum": [{"$ref": "https://example.invalid/x"}]},
+    }
+}
+
+
+@pytest.mark.parametrize(
+    "schema, instance, resolvable",
+    [
+        (_ANCHOR_IN_NESTED_ID, {"p": 1}, True),
+        (_ANCHOR_IN_UNKNOWN_KEYWORD, {"p": 1}, False),
+        (_POINTER_FROM_DEF_WITH_ID, {"p": 1}, False),
+        (_POINTER_INSIDE_DEF_WITH_ID, {"p": 1}, True),
+        (_BAD_REF_IN_UNKNOWN_KEYWORD_TARGET, {"p": 1}, False),
+        (_REF_SHAPED_DATA, {"$ref": "x", "k": {"$ref": "https://example.invalid/x"}}, True),
+        ({"properties": {"a": {"$ref": "#/$defs/s"}}, "$defs": {"s": {"type": "string"}}}, {"a": 1}, True),
+        ({"properties": {"a": {"$ref": "https://example.invalid/s.json"}}}, {"a": 1}, False),
+        ({"properties": {"a": {"$ref": "#/$defs/absent"}}}, {"a": 1}, False),
+        ({"$schema": "http://json-schema.org/draft-07/schema#", "definitions": {"s": {"type": "string"}},
+          "properties": {"a": {"$ref": "#/definitions/s"}}}, {"a": 1}, True),
+    ],
+    ids=[
+        "anchor-in-nested-id",
+        "anchor-in-unknown-keyword",
+        "pointer-from-def-with-id",
+        "pointer-inside-def-with-id",
+        "bad-ref-behind-unknown-keyword",
+        "ref-shaped-data",
+        "local-pointer",
+        "remote",
+        "missing-pointer",
+        "draft-07-definitions",
+    ],
+)
+async def test_checks_ac07_reference_resolution_matches_jsonschema(schema, instance, resolvable):
+    """Creation fails exactly when jsonschema would raise a referencing error while validating."""
+    assert _validation_raises_referencing_error(schema, instance) is (not resolvable)
+
+    if resolvable:
+        executor = _new_executor(json_schema=schema)
+        assert executor._schema_validator is not None
+    else:
+        with pytest.raises(ValueError, match="json_schema") as excinfo:
+            _new_executor(json_schema=schema)
+        assert "example.invalid" not in str(excinfo.value)
+        assert excinfo.value.__cause__ is None
 
 
 async def test_checks_ac13_catalog_declares_content_check_settings():
@@ -859,7 +963,16 @@ async def test_checks_ac10_description_is_bounded():
 
     description = _dead_letter_call(receiver).kwargs["error_description"]
     assert len(description) == 4096
+    assert description.endswith("... (+10 more)")
+
+    # No omitted entries: only the joined entries are cut, and the text still ends with "..."
+    five_long = [f"{'y' * 1000}{i}" for i in range(5)]
+    receiver, _, _ = await _crawl_with([_json_message({}, message_id="cut")], required_fields=five_long)
+
+    description = _dead_letter_call(receiver).kwargs["error_description"]
+    assert len(description) == 4096
     assert description.endswith("...")
+    assert "more)" not in description
 
 
 async def test_checks_ac11_non_json_body_fails_checks():

@@ -31,7 +31,7 @@ param maxDeliveryCount int = 10
 @description('Message lock duration (ISO 8601)')
 param lockDuration string = 'PT1M'
 
-@description('Create the queues with duplicate detection. Can only be set when a queue is created (an existing queue keeps its setting; recreate it or use a new queue name). Producers must set the message ID to a business key. Not available in the Basic tier.')
+@description('Create the queues with duplicate detection. Set it only when the queues are created: changing it on an existing queue, in either direction, fails the deployment (Bad Request, sub code 40000). Keep the value the queues were created with, or recreate the queues or use new queue names. Producers must set the message ID to a business key. Not available in the Basic tier.')
 param requiresDuplicateDetection bool = false
 
 @description('Duplicate detection history window (ISO 8601 duration, 20 seconds to 7 days, for example PT10M). Used only when requiresDuplicateDetection is true; a longer window reduces throughput.')

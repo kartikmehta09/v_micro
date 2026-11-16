@@ -229,7 +229,7 @@ executor_catalog:
   # Azure Service Bus Input Executor
   - id: azure_service_bus_input
     name: "Azure Service Bus Input"
-    description: "Receives messages from an Azure Service Bus queue or topic subscription and starts a pipeline execution for each batch. Messages are completed only after the processing task is queued, abandoned when the hand-off fails, and dead-lettered when they cannot be mapped.     Optionally maps a blob reference in the message body so an Azure Blob Content Retriever executor can fetch the payload. Optional content checks (required fields and a JSON schema) dead-letter well-formed messages that do not meet the contract with reason ContentValidationFailed, without exposing message content."
+    description: "Receives messages from an Azure Service Bus queue or topic subscription and starts a pipeline execution for each batch. Messages are completed only after the processing task is queued, abandoned when the hand-off fails, and dead-lettered when they cannot be mapped. Optionally maps a blob reference in the message body so an Azure Blob Content Retriever executor can fetch the payload. Optional content checks (required fields and a JSON schema) dead-letter well-formed messages that do not meet the contract with reason ContentValidationFailed, without exposing message content."
     module_path: contentflow.executors.azure_service_bus_input
     class_name: AzureServiceBusInputExecutor
     tags: [input, messaging, azure, service-bus, queue, topic, source]

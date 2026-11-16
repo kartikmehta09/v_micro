@@ -76,7 +76,7 @@ module "service_bus" {
 | `max_delivery_count` | number | `10` | Delivery attempts before a message is dead-lettered |
 | `lock_duration` | string | `PT1M` | Message lock duration (ISO 8601) |
 | `requires_duplicate_detection` | bool | `false` | Create both queues with duplicate detection. **Changing it replaces (deletes and recreates) the queues and the messages they hold**, see [Duplicate detection](#duplicate-detection-optional) |
-| `duplicate_detection_history_time_window` | string | `PT10M` | Duplicate detection history window, an ISO 8601 duration from 20 seconds to 7 days (for example `PT10M`, `PT30S`, `P1D`); other values are rejected by the variable validation. Used only when `requires_duplicate_detection` is `true`; while it is `false` the queues keep the provider default |
+| `duplicate_detection_history_time_window` | string | `PT10M` | Duplicate detection history window, an ISO 8601 duration from 20 seconds to 7 days (for example `PT10M`, `PT30S`, `P1D`); other values are rejected by the variable validation. Prefer the normalized spelling with each unit as large as possible (`PT1M30S`, `P7D`; not `PT90S`, `PT168H`), see [Duplicate detection](#duplicate-detection-optional). Used only when `requires_duplicate_detection` is `true`; while it is `false` the queues keep the provider default |
 | `data_role_principal_ids` | list(string) | `[]` | Principals granted Data Sender and Data Receiver. Assignment keys are list positions, so reordering the list recreates the assignments |
 | `deployer_principal_id` | string | `null` | Object ID of the user or service principal running the deployment, granted Data Sender and Data Receiver for smoke tests (no principal type is set, so users work too). Must be known at plan time, for example `data.azurerm_client_config.current.object_id` |
 | `private_endpoint_subnet_id` | string | `null` | Subnet for the private endpoint (ailz-integrated) |
@@ -102,8 +102,13 @@ module "service_bus" {
 - **Producers must set the message ID to a business key** (for example the event identifier): detection compares message IDs only, and two different events that share an ID are treated as duplicates.
 - **Tier.** The Basic tier does not support duplicate detection; the module creates a Standard or Premium namespace, so the option is available in both modes.
 - **Window and throughput.** Service Bus keeps a history of message IDs for the whole window, which reduces throughput as the window grows; keep it as short as the producers' retry horizon.
+- **Use the normalized window spelling.** Service Bus may report the window with each unit as large as possible (`PT10M`, `PT30S`, `PT1M30S`, `PT1H30M`, `P1D`, `P7D`; not `PT90S` or `PT168H`), and the variable validation accepts both spellings. Prefer the normalized form so that the configuration matches what the platform reports and the plan stays clean. Whether a different spelling shows as a permanent difference in the plan is to be confirmed in the integration-test session.
 
 Background: [Duplicate detection](https://learn.microsoft.com/azure/service-bus-messaging/duplicate-detection) and [Enable duplicate message detection](https://learn.microsoft.com/azure/service-bus-messaging/enable-duplicate-detection). The azd deployment exposes the same option as `SERVICE_BUS_DUPLICATE_DETECTION` (see [infra/README.md](../../../README.md#duplicate-detection-optional)).
+
+## Content checks on the input executor (optional)
+
+The queues this module creates are read by the `azure_service_bus_input` executor, which can isolate well-formed but incomplete messages before an execution starts. These are pipeline settings, not module inputs: `required_fields` lists dot paths in the JSON body that must exist and be non-empty, and `json_schema` is a JSON schema that the body must satisfy. A message that fails is dead-lettered with reason `ContentValidationFailed`; its dead-letter description lists failing locations only, never field values. Messages that cannot be mapped keep the reason `InvalidMessage`. Nothing changes for pipelines that do not set them. For the settings, the description format, and the limits, see [Message producers and consumers](../../../README.md#message-producers-and-consumers) in the infrastructure guide and the [connector sample](../../../../contentflow-lib/samples/45-service-bus-connector/README.md#content-checks-optional).
 
 ## Outputs
 

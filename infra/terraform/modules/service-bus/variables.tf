@@ -74,10 +74,11 @@ variable "requires_duplicate_detection" {
   description = "Create the input and output queues with duplicate detection. WARNING: the platform sets this only when a queue is created, so changing it replaces (deletes and recreates) the queues and their messages; drain the queues or use new queue names first. Producers must set the message ID to a business key. Not available in the Basic tier (this module deploys Standard or Premium)."
   type        = bool
   default     = false
+  nullable    = false
 }
 
 variable "duplicate_detection_history_time_window" {
-  description = "Duplicate detection history window as an ISO 8601 duration from 20 seconds to 7 days, for example PT10M, PT30S, or P1D. Used only when requires_duplicate_detection is true; a longer window reduces throughput."
+  description = "Duplicate detection history window as an ISO 8601 duration from 20 seconds to 7 days. Prefer the normalized form with each unit as large as possible (PT10M, PT30S, PT1H30M, P1D, P7D; not PT90S or PT168H): Service Bus may report the normalized form, and a different spelling may then show as a difference in every plan. Used only when requires_duplicate_detection is true; a longer window reduces throughput."
   type        = string
   default     = "PT10M"
   nullable    = false

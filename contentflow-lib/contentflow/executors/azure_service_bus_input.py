@@ -7,9 +7,11 @@ from datetime import datetime
 from typing import Any, AsyncGenerator, Dict, List, NamedTuple, Optional, Set, Tuple, Union
 from urllib.parse import unquote, urlparse
 
+import referencing.jsonschema
 from agent_framework import WorkflowContext
 from jsonschema.exceptions import SchemaError
 from jsonschema.validators import validator_for
+from referencing import Registry, Specification
 
 from .input_executor import InputExecutor
 from ..connectors import AzureServiceBusConnector
@@ -26,43 +28,12 @@ _MAX_LISTED_FAILURES = 10
 _MAX_DESCRIPTION_LENGTH = 4096
 _BLOB_HOST_PATTERN = re.compile(r"^([a-z0-9]{3,24})\.blob\.([a-z0-9][a-z0-9.-]*)$", re.IGNORECASE)
 
-# JSON schema keywords that hold data (not subschemas), and keywords that map names to subschemas
-_SCHEMA_DATA_KEYWORDS = frozenset({"const", "enum", "default", "examples"})
-_SCHEMA_NAME_MAP_KEYWORDS = frozenset(
-    {"properties", "patternProperties", "$defs", "definitions", "dependentSchemas", "dependencies"}
-)
-
 
 class _Rejection(NamedTuple):
     """A message that failed the content checks: dead-letter reason and a description without content."""
 
     reason: str
     description: str
-
-
-def _collect_schema_references(node: Any, references: List[str], anchors: Set[str]) -> None:
-    """Collect every $ref/$dynamicRef value and every declared anchor of a JSON schema."""
-    if isinstance(node, list):
-        for item in node:
-            _collect_schema_references(item, references, anchors)
-        return
-    if not isinstance(node, dict):
-        return
-
-    for key, value in node.items():
-        if key in ("$ref", "$dynamicRef") and isinstance(value, str):
-            references.append(value)
-        elif key in ("$anchor", "$dynamicAnchor") and isinstance(value, str):
-            anchors.add(value)
-        elif key == "$id" and isinstance(value, str) and value.startswith("#"):
-            anchors.add(value[1:])
-        elif key in _SCHEMA_DATA_KEYWORDS:
-            continue
-        elif key in _SCHEMA_NAME_MAP_KEYWORDS and isinstance(value, dict):
-            for subschema in value.values():
-                _collect_schema_references(subschema, references, anchors)
-        else:
-            _collect_schema_references(value, references, anchors)
 
 
 def _escape_pointer_segment(segment: Any) -> str:
@@ -128,27 +99,36 @@ def _schema_failure_entries(error: Any) -> List[Tuple[str, str]]:
     return [("/" + "/".join(_escape_pointer_segment(part) for part in segments), schema_location)]
 
 
-def _reference_resolves_inside(schema: Dict[str, Any], reference: str, anchors: Set[str]) -> bool:
-    """True when the reference is a fragment-only reference that resolves inside the schema itself."""
-    if not reference.startswith("#"):
-        return False
+def _check_schema_references(schema: Dict[str, Any], validator_class: Any, registry: Registry) -> None:
+    """
+    Resolve every reference of the schema the way jsonschema does when it validates a message.
 
-    fragment = unquote(reference[1:])
-    if not fragment:
-        return True
-    if not fragment.startswith("/"):
-        return fragment in anchors
+    Starts at the root resource, follows each $ref/$dynamicRef through the registry (which has no
+    retrieval, so remote documents are never fetched), and walks every subschema with the base URI
+    that jsonschema would use (nested $id resources, anchors, JSON pointers inside a resource).
+    Raises when a reference cannot be resolved. Subschemas that no message may reach are checked too.
+    """
+    specification = referencing.jsonschema.specification_with(
+        dialect_id=validator_class.ID_OF(validator_class.META_SCHEMA) or "urn:unknown-dialect",
+        default=Specification.OPAQUE,
+    )
+    seen: Set[int] = set()
 
-    node: Any = schema
-    for token in fragment[1:].split("/"):
-        token = token.replace("~1", "/").replace("~0", "~")
-        if isinstance(node, dict) and token in node:
-            node = node[token]
-        elif isinstance(node, list) and token.isascii() and token.isdigit() and int(token) < len(node):
-            node = node[int(token)]
-        else:
-            return False
-    return True
+    def walk(node: Any, resolver: Any) -> None:
+        if not isinstance(node, dict) or id(node) in seen:
+            return
+        seen.add(id(node))
+
+        for keyword in ("$ref", "$dynamicRef"):
+            reference = node.get(keyword)
+            if isinstance(reference, str):
+                resolved = resolver.lookup(reference)
+                walk(resolved.contents, resolved.resolver)
+
+        for subresource in specification.create_resource(node).subresources():
+            walk(subresource.contents, resolver.in_subresource(subresource))
+
+    walk(schema, registry.resolver_with_root(specification.create_resource(schema)))
 
 
 class AzureServiceBusInputExecutor(InputExecutor):
@@ -332,23 +312,30 @@ class AzureServiceBusInputExecutor(InputExecutor):
         if not isinstance(schema, dict):
             raise ValueError(f"{self.id}: json_schema must be a JSON object")
 
-        validator_class = validator_for(schema)
+        invalid_schema = f"{self.id}: json_schema is not a valid JSON schema"
+        if not isinstance(schema.get("$schema", ""), str):
+            raise ValueError(f"{invalid_schema} (rule: $schema must be a string)")
+
         try:
+            validator_class = validator_for(schema)
             validator_class.check_schema(schema)
         except SchemaError as e:
             rule = "/".join(str(part) for part in e.schema_path) or "root"
-            raise ValueError(f"{self.id}: json_schema is not a valid JSON schema (rule: {rule})") from None
+            raise ValueError(f"{invalid_schema} (rule: {rule})") from None
+        except Exception:
+            raise ValueError(invalid_schema) from None
 
-        # Remote or missing references would fail every message at run time: reject them now
-        references: List[str] = []
-        anchors: Set[str] = set()
-        _collect_schema_references(schema, references, anchors)
-        if not all(_reference_resolves_inside(schema, reference, anchors) for reference in references):
+        # An empty registry has no retrieval: remote documents are never fetched. References that
+        # jsonschema could not resolve while validating a message are rejected now, not per message.
+        registry = Registry()
+        try:
+            _check_schema_references(schema, validator_class, registry)
+        except Exception:
             raise ValueError(
                 f"{self.id}: json_schema contains a $ref that cannot be resolved inside the schema"
-            )
+            ) from None
 
-        return validator_class(schema)
+        return validator_class(schema, registry=registry)
 
     # ------------------------------------------------------------------
     # Crawl and settlement
@@ -675,17 +662,23 @@ class AzureServiceBusInputExecutor(InputExecutor):
 
     @staticmethod
     def _describe_failures(failures: List[str]) -> str:
-        """Join failures into a dead-letter description: at most 10 entries, the omitted count, bounded length."""
+        """
+        Join failures into a dead-letter description: at most 10 entries, the omitted count, bounded length.
+
+        The omitted-count suffix is built first and kept whole; only the joined entries are cut
+        (with "...") so that the total never exceeds the limit.
+        """
         unique = list(dict.fromkeys(failures))
         listed = unique[:_MAX_LISTED_FAILURES]
-
-        description = "Content validation failed: " + "; ".join(listed)
         omitted = len(unique) - len(listed)
-        if omitted > 0:
-            description += f" (+{omitted} more)"
-        if len(description) > _MAX_DESCRIPTION_LENGTH:
-            description = description[:_MAX_DESCRIPTION_LENGTH - 3] + "..."
-        return description
+
+        suffix = f" (+{omitted} more)" if omitted > 0 else ""
+        entries = "Content validation failed: " + "; ".join(listed)
+
+        room = _MAX_DESCRIPTION_LENGTH - len(suffix)
+        if len(entries) > room:
+            entries = entries[:room - 3] + "..."
+        return entries + suffix
 
     @staticmethod
     def _text(value: Any) -> Optional[str]:
