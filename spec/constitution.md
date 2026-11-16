@@ -1,7 +1,7 @@
 # ContentFlow — Engineering Constitution
 
-**Version:** 1.0.0 · **Status:** Ratified (provisional) · **Ratified:** 2026-11-10 · **Last amended:** 2026-11-10
-**Owners:** tech lead — mariofonteles, architect — mariofonteles · **Approved by:** repository owner (mariofonteles), 2026-11-10, under an autonomous-execution instruction; confirmation at review is tracked as OI-20261110-mariofonteles-constitution-confirm · **Decision:** DEC-20261110-mariofonteles-constitution
+**Version:** 1.1.0 · **Status:** Ratified (provisional) · **Ratified:** 2026-11-10 · **Last amended:** 2026-11-16
+**Owners:** tech lead — mariofonteles, architect — mariofonteles · **Approved by:** repository owner (mariofonteles), 2026-11-10, under an autonomous-execution instruction; confirmation at review is tracked as OI-20261110-mariofonteles-constitution-confirm · **Decision:** DEC-20261110-mariofonteles-constitution; amendment 1.1.0 approved by the repository owner on 2026-11-16 (DEC-20261116-mariofonteles-constitution-1-1)
 **Derived from:** `AGENTS.md`, `infra/README.md`, `contentflow-lib/CustomExecutor.md`, existing executors, connectors, tests, and infrastructure modules
 
 > Every work item plan runs a constitution check. A `MUST` violation is a CRITICAL analysis finding. Amend this document only through the `faf-genai-sdd-constitution` skill.
@@ -32,8 +32,9 @@
 
 - **MUST:** Azure resources deployed by ContentFlow use managed identity and Azure RBAC; local or key authentication is disabled by default where the service supports it; no secrets in code, templates, outputs, or logs.
 - **MUST:** in `ailz-integrated` mode, data services use private endpoints with the AI Landing Zone private DNS zones and public network access disabled.
-- **Rationale:** parity with the basic and AI Landing Zone integrated deployment modes.
-- **Verified by:** template review and Bicep build.
+- **MUST:** an error that an executor sanitizes at run time to keep content, payload, or credential values out of logs and results carries no original exception: it is raised after the `except` block (not `from None` inside it), so `__context__` and `__cause__` are empty. See `contentflow-lib/CustomExecutor.md`, "Error Handling and Logging".
+- **Rationale:** parity with the basic and AI Landing Zone integrated deployment modes; an attached original exception can carry the very data the sanitized message removes.
+- **Verified by:** template review and Bicep build; unit tests that assert `__context__` and `__cause__` are `None` on every sanitized error path.
 
 ### V. Optional components are opt-in and seamless
 
@@ -88,3 +89,4 @@
 | Version | Date | Change | Decision | Affected work items |
 |---|---|---|---|---|
 | 1.0.0 | 2026-11-10 | Initial ratification (provisional) | DEC-20261110-mariofonteles-constitution | SPEC-20261110-mariofonteles-servicebus-connector |
+| 1.1.0 | 2026-11-16 | MINOR: principle IV expanded — run-time sanitized errors carry no original exception (`__context__`/`__cause__` empty), verified by unit tests. Reason: recurring pre-review finding in three work items (LRN-20261116-mariofonteles-chained-errors), approved by the repository owner. The companion rule "no silent error swallowing" is documented in `contentflow-lib/CustomExecutor.md` | DEC-20261116-mariofonteles-constitution-1-1 | None to re-check: the five SPEC-20261116 work items already comply (fixed in their pre-reviews); existing Service Bus executors only chain configuration errors at creation, which carry no run-time content |
