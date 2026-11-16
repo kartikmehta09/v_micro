@@ -256,7 +256,21 @@ None. The analysis fixes were applied to the spec before approval (spec section 
 
 ## 13. AC evidence (filled at verification)
 
-**Run A — executor (2026-11-16).** Command (from `contentflow-lib`): `$env:PYTHONPATH='.'; & <shared venv python> -m pytest tests -q`. Targeted: `tests/test_foundry_agent_executor.py` → 84 passed. Full suite → 113 passed (29 baseline + 84 new), 1 failed (`tests/test_csv_extractor.py::test_tsv_delimiter`, the known pre-existing failure). Compile of the executor and the connector: exit 0. Catalog: `foundry_agent` loads, class `FoundryAgentExecutor`, 38 executors listed. Rows for AC-16, AC-17, AC-18, and AC-21 belong to Run B and the conductor.
+**Final validation (T020, after Runs A and B, 2026-11-16).** Commands from `contentflow-lib` (shared venv; test commands unfiltered):
+
+| Check | Command | Result |
+|---|---|---|
+| Targeted | `$env:PYTHONPATH='.'; & $py -m pytest tests/test_foundry_agent_executor.py tests/test_publish_foundry_agents.py -q` | 120 passed (84 executor and connector, 36 script) |
+| Suite | `$env:PYTHONPATH='.'; & $py -m pytest tests -q` | 149 passed (29 baseline + 120 new), 1 failed: `tests/test_csv_extractor.py::test_tsv_delimiter` (known, pre-existing) |
+| Compile | `& $py -m py_compile contentflow/executors/foundry_agent_executor.py contentflow/connectors/foundry_project_connector.py ..\infra\scripts\publish_foundry_agents.py` | Exit 0 |
+| Catalog | `ExecutorRegistry.load_default_catalog().get_executor_config('foundry_agent').class_name` | `FoundryAgentExecutor` |
+| Script | `& $py ..\infra\scripts\publish_foundry_agents.py --definitions samples\46-foundry-agent\agents --dry-run` | `valid content-triage (...)`, exit 0 |
+| Script help | `& $py ..\infra\scripts\publish_foundry_agents.py --help` | Exit 0 |
+| Sample | `yaml.safe_load` of `foundry_agent_config.yaml` and `agents/content-triage.yaml` | Exit 0; the pipeline step's settings also build the executor offline through the catalog (checked with a scratch script, deleted) |
+| Lock refresh | `uv lock --upgrade-package …` | Not run in Run B: follow-up T001a stays open (tracked by the conductor) |
+| Repository (AC-21) | `rg -i` with the name list kept outside the repository | Not run here: T019, run by the conductor |
+
+**Run A — executor (2026-11-16).** Targeted: `tests/test_foundry_agent_executor.py` → 84 passed. Full suite at that point → 113 passed (29 baseline + 84 new), 1 known failure. Rows for AC-16, AC-17, AC-18 come from Run B (below); AC-21 belongs to the conductor.
 
 | AC | Test(s) in `tests/test_foundry_agent_executor.py` | Result |
 |---|---|---|
@@ -275,14 +289,20 @@ None. The analysis fixes were applied to the spec before approval (spec section 
 | AC-13 | `test_ac13_failure_raises_by_default`, `test_ac13_missing_input_field_fails`, `test_ac13_present_but_null_input_field_is_sent_as_null` | Pass |
 | AC-14 | `test_ac14_logs_exclude_prompt_data_and_output` (success, schema failure with marker in an output key, invalid JSON, approval, service error echoing data) | Pass |
 | AC-15 | `test_ac15_invalid_configuration_rejected` (19 cases), `test_ac15_failure_defaults` | Pass |
+| AC-16 | `tests/test_publish_foundry_agents.py`: `test_ac16_dry_run_validates_without_service_calls` (YAML and JSON files, `.txt` ignored, name order; `AIProjectClient` and `DefaultAzureCredential` never called), `test_ac16_dry_run_accepts_a_single_file_and_yml_extension` | Pass |
+| AC-17 | `tests/test_publish_foundry_agents.py`: `test_ac17_invalid_definitions_rejected` (13 invalid cases × dry run and real run: missing name, model, or instructions; blank instructions; invalid agent names; unknown key; invalid output schema; schema without name; unknown schema key; tools not a list; tool not a mapping; not a mapping), `test_ac17_unparseable_and_missing_files_are_reported`, `test_ac17_every_invalid_file_is_reported_with_its_reason`, `test_ac17_empty_folder_is_an_error` (exit 1, reason named, no client or credential, no version created, valid sibling file not published) | Pass |
+| AC-18 | `tests/test_publish_foundry_agents.py`: `test_ac18_publish_creates_one_version_per_file` (two `create_version` calls with `PromptAgentDefinition`: model, instructions, `text.format` json_schema with `description` and `strict`, tools unchanged, connected model reference unchanged; default credential; prints `published <name> version <v>`; clients closed), `test_ac18_service_error_stops_at_that_file` | Pass |
 | AC-19 | `test_ac19_catalog_entry_loads_and_resolves_class` | Pass |
-| AC-20 | Full suite (Run A interim; final run after Run B in T020) | 113 passed, 1 known failure |
+| AC-20 | Full suite (final, after Runs A and B) | 149 passed (29 baseline + 120 new), 1 known failure (`test_csv_extractor.py::test_tsv_delimiter`) |
+| AC-21 | `rg -i` name search over the worktree (T019) | Pending: run by the conductor; not part of Run B |
 | AC-22 | `test_ac22_time_budget_stops_retries_and_records_failure`, `test_ac22_output_retry_respects_time_budget` | Pass |
 | AC-23 | `test_ac23_client_side_tool_call_fails_without_retry` (7 types), `test_ac23_service_side_tool_calls_are_accepted` (4 types) | Pass |
 | AC-24 | `test_ac24_all_items_finish_before_cleanup_then_first_error_raised`, `test_ac24_first_error_in_input_order_is_raised` | Pass |
 | FR-001 | `test_ac01_*`, `test_connector_requires_initialize_and_omits_missing_version`, `test_connector_cleanup_tolerates_close_errors`, `test_connector_initialize_failure_releases_credential`, `test_connector_is_created_per_process_input_call` | Pass |
+| FR-012, FR-013, SC-005 | AC-16, AC-17, and AC-18 tests above (dry run makes 0 service calls) | Pass |
+| FR-014 | `test_ac19_*`; catalog entry, library README bullet and AI/ML token, `infra/README.md` script line, sample README | Pass (review) |
 
-Mutation checks (temporary edits, reverted): adding the schema error message to the D-14 text made AC-05 and AC-14 tests fail; removing `return_exceptions=True` made both AC-24 tests fail.
+Mutation checks (temporary edits, reverted): adding the schema error message to the D-14 text made AC-05 and AC-14 tests fail; removing `return_exceptions=True` made both AC-24 tests fail; creating a credential during a dry run, and dropping the output schema `description` from the published format, made the AC-16, AC-17, and AC-18 tests fail.
 
 **Run A implementation notes (what was built, where it differs from the plan text):**
 
@@ -293,3 +313,11 @@ Mutation checks (temporary edits, reverted): adding the schema error message to 
 - `input_fields` and `output_schema` also accept a JSON string; `max_concurrent` (1–10) and `timeout_secs` (≥10) are validated at creation like the catalog does.
 - `tool_search_call` is not in the service-executed set of section 3.1, so it fails the item (fail-closed, as designed).
 - `uv.lock` was not refreshed: follow-up T001a (network failure, see tasks.md).
+
+**Run B implementation notes (publishing script and sample):**
+
+- `load_definitions(paths)` returns `(path, definition, load_error)` tuples, so unreadable, unparseable, missing, and empty-folder inputs are reported per file with the same `invalid <file>: <reason>` lines and exit code 1 as validation failures (AC-17); a file given twice (directly and through its folder) is read once.
+- `publish` creates the credential and the sync project client, always releases both in `finally`, prints `published <name> version <v>` after each version, and raises a `PublishError` naming the file and agent at the first service error; `main` returns 1 for it (edge case of section 3).
+- `--project-endpoint` must start with `https://` (usage error, exit 2); a `description` or output schema `strict`/`description` is passed to the service only when the file sets it, and `tools` is passed through exactly as written.
+- Printed paths are the paths as given on the command line.
+- The sample has no `run.py`: the README holds the short run snippet (as listed in the plan: README, config, agent definition). The sample pipeline's `output_schema` repeats the agent's schema, including its length limits.

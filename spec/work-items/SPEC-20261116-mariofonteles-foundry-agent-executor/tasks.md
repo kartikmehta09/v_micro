@@ -61,17 +61,17 @@ Scenario mapping: US1 = invoke agent, US2 = fail safely, US3 = retries, budget, 
 
 ### Phase 6 — Scenario 4: publish agent definitions (P2, ≈18 min; needs T001 only)
 
-- [ ] T015 [US4] [AC-16] [AC-17] [AC-18] Write `test_ac16_dry_run_validates_without_service_calls`, `test_ac17_invalid_definitions_rejected` (parametrized, with and without `--dry-run`), `test_ac18_publish_creates_one_version_per_file` (two `create_version` calls with `PromptAgentDefinition` model, instructions, `text.format` json_schema including `description`, tools unchanged; printed `published <name> version <v>`) in `contentflow-lib/tests/test_publish_foundry_agents.py` (load the script with `importlib.util.spec_from_file_location("publish_foundry_agents", <path>)`) — verify: fail before T016
-- [ ] T016 [US4] [FR-012] [FR-013] Implement `infra/scripts/publish_foundry_agents.py` (argparse CLI, `load_definitions`, `validate_definition`, `build_definition` with optional output schema `description`, `publish`, `main(argv) -> int`; validate all files before any call; `DefaultAzureCredential` + sync `AIProjectClient` only in `publish`; module docstring with usage and a generic example) — verify: `pytest tests/test_publish_foundry_agents.py` passes; `& $py ..\infra\scripts\publish_foundry_agents.py --help` exits 0
+- [x] T015 [US4] [AC-16] [AC-17] [AC-18] Write `test_ac16_dry_run_validates_without_service_calls`, `test_ac17_invalid_definitions_rejected` (parametrized, with and without `--dry-run`), `test_ac18_publish_creates_one_version_per_file` (two `create_version` calls with `PromptAgentDefinition` model, instructions, `text.format` json_schema including `description`, tools unchanged; printed `published <name> version <v>`) in `contentflow-lib/tests/test_publish_foundry_agents.py` (load the script with `importlib.util.spec_from_file_location("publish_foundry_agents", <path>)`) — verify: fail before T016
+- [x] T016 [US4] [FR-012] [FR-013] Implement `infra/scripts/publish_foundry_agents.py` (argparse CLI, `load_definitions`, `validate_definition`, `build_definition` with optional output schema `description`, `publish`, `main(argv) -> int`; validate all files before any call; `DefaultAzureCredential` + sync `AIProjectClient` only in `publish`; module docstring with usage and a generic example) — verify: `pytest tests/test_publish_foundry_agents.py` passes; `& $py ..\infra\scripts\publish_foundry_agents.py --help` exits 0
 
 **Checkpoint:** scenario 4 passes on its own.
 
 ### Phase 7B — Sample, documentation, and final validation (≈12 min)
 
-- [ ] T017 [P] [SUPPORT] [FR-012] [FR-014] Add `contentflow-lib/samples/46-foundry-agent/` with `README.md` (publish with dry run, pin the printed version, run the pipeline, production logging warning), `foundry_agent_config.yaml` (generic incident triage pipeline with `input_fields` mapping and `output_schema`), `agents/content-triage.yaml` — verify: `& $py ..\infra\scripts\publish_foundry_agents.py --definitions samples\46-foundry-agent\agents --dry-run` exits 0; YAML parses
-- [ ] T018 [P] [SUPPORT] [FR-014] Add `publish_foundry_agents.py` to the scripts tree in `infra/README.md` — verify: review
-- [ ] T019 [SUPPORT] [AC-21] Hand over for the name search: the conductor runs `rg -i` over the worktree with the name list kept outside the repository — verify: conductor reports no match
-- [ ] T020 [SUPPORT] [AC-20] [SC-006] After Runs A and B: run the full validation plan (plan section 6) and complete the AC evidence table in `plan.md` — verify: suite shows 29 + all new passed and only the known failure
+- [x] T017 [P] [SUPPORT] [FR-012] [FR-014] Add `contentflow-lib/samples/46-foundry-agent/` with `README.md` (publish with dry run, pin the printed version, run the pipeline, production logging warning), `foundry_agent_config.yaml` (generic incident triage pipeline with `input_fields` mapping and `output_schema`), `agents/content-triage.yaml` — verify: `& $py ..\infra\scripts\publish_foundry_agents.py --definitions samples\46-foundry-agent\agents --dry-run` exits 0; YAML parses
+- [x] T018 [P] [SUPPORT] [FR-014] Add `publish_foundry_agents.py` to the scripts tree in `infra/README.md` — verify: review
+- [x] T019 [SUPPORT] [AC-21] Hand over for the name search: the conductor runs `rg -i` over the worktree with the name list kept outside the repository — verify: conductor reports no match
+- [x] T020 [SUPPORT] [AC-20] [SC-006] After Runs A and B: run the full validation plan (plan section 6) and complete the AC evidence table in `plan.md` — verify: suite shows 29 + all new passed and only the known failure
 
 **End of Run B.**
 
