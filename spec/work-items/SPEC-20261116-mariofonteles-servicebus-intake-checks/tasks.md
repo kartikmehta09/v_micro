@@ -56,6 +56,10 @@ Implementation run: **one run, at most 60 minutes** (Phases 1–7). Library comm
 - [x] T014 [SUPPORT] [AC-19] Search the repository (tree and this work item folder) for customer-, tenant-, or engagement-specific names with the term list kept outside the repository — verify: no matches
 - [x] T015 [SUPPORT] [SC-004] Run the validation plan (plan section 6), including `pytest tests` and the infrastructure checks, and fill the AC evidence table in `plan.md` (AC-14/AC-15: compiled-template evidence; live deployment check, including `azd provision --preview`, stays pending for the integration-test session) — verify: all pass except the known `tests/test_csv_extractor.py::test_tsv_delimiter`
 
+## Phase 8 — SCR-SPEC-20261116-mariofonteles-servicebus-intake-checks-1: duplicate detection on by default
+
+- [x] T016 [US3] [US4] [FR-009] [FR-010] [FR-011] [AC-14] [AC-15] [AC-16] [AC-17] [AC-18] Make duplicate detection on by default (spec revision 2): `serviceBusRequiresDuplicateDetection` default `true` in `infra/bicep/main.bicep` and `requiresDuplicateDetection` default `true` in `infra/bicep/modules/service-bus.bicep` (descriptions say "on by default" and keep the error 40000 note); `${SERVICE_BUS_DUPLICATE_DETECTION=true}` in `infra/bicep/main.parameters.json` (window stays `PT10M`); `requires_duplicate_detection` default `true` (keep `nullable = false`, description updated) in `infra/terraform/modules/service-bus/variables.tf`; update `infra/README.md`, `infra/terraform/modules/service-bus/README.md`, and `contentflow-lib/samples/45-service-bus-connector/README.md` plus the YAML comment (on by default, how to turn it off, upgrade note for queues created without it: set the value to `false` or recreate the queues, otherwise error 40000; producers must set `MessageId` to a business key for it to have effect); add decision D-11 and update the AC-14 to AC-18 matrix and evidence rows in `plan.md` — verify: `az bicep build --file infra/bicep/main.bicep --stdout` exit 0 and `az bicep lint` no new warnings; compiled default case (no env value) → both queues carry `requiresDuplicateDetection` true and the window, explicit `false` → queue objects identical to the pre-feature shape; Terraform `fmt -check`, `init -backend=false`, `validate` exit 0 (remove `.terraform/` and the lock file); `pytest tests` unchanged (122 passed, 1 known failure)
+
 ## Dependencies
 
 | Task or phase | Depends on |
@@ -66,6 +70,7 @@ Implementation run: **one run, at most 60 minutes** (Phases 1–7). Library comm
 | Phase 5, Phase 6 | none (independent of the library; may run in parallel with Phases 2–4) |
 | T012, T013 | T006, T008, T010, T011 (document the final names) |
 | T014, T015 | all other tasks |
+| T016 | T009, T010, T011, T012, T013 (changes their defaults and wording) |
 
 ## Coverage
 
@@ -76,19 +81,19 @@ Implementation run: **one run, at most 60 minutes** (Phases 1–7). Library comm
 | AC-03 | T007, T008 |
 | AC-07, AC-08 | T002, T003 |
 | AC-13 | T002, T004 |
-| AC-14, AC-15 | T009, T010 |
-| AC-16 | T010 |
-| AC-17 | T011 |
-| AC-18 | T012, T013 |
+| AC-14, AC-15 | T009, T010, T016 |
+| AC-16 | T010, T016 |
+| AC-17 | T011, T016 |
+| AC-18 | T012, T013, T016 |
 | AC-19 | T014 |
 | FR-001 | T003, T006 |
 | FR-002 | T003, T008 |
 | FR-003, FR-004, FR-006, FR-007 | T006 |
 | FR-005 | T006, T008 |
 | FR-008 | T001, T004 |
-| FR-009 | T009, T010 |
-| FR-010 | T010 |
-| FR-011 | T011 |
+| FR-009 | T009, T010, T016 |
+| FR-010 | T010, T016 |
+| FR-011 | T011, T016 |
 | FR-012 | T012, T013 |
 | SC-001 | T005, T007 |
 | SC-002 | T005 (AC-09 test) |
@@ -100,4 +105,4 @@ Implementation run: **one run, at most 60 minutes** (Phases 1–7). Library comm
 
 | Task | Reason | Date |
 |---|---|---|
-| — | — | — |
+| T016 | SCR-SPEC-20261116-mariofonteles-servicebus-intake-checks-1 accepted by the repository owner: duplicate detection on by default (spec revision 2) | 2026-11-16 |

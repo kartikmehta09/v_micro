@@ -71,9 +71,9 @@ variable "lock_duration" {
 }
 
 variable "requires_duplicate_detection" {
-  description = "Create the input and output queues with duplicate detection. WARNING: the platform sets this only when a queue is created, so changing it replaces (deletes and recreates) the queues and their messages; drain the queues or use new queue names first. Producers must set the message ID to a business key. Not available in the Basic tier (this module deploys Standard or Premium)."
+  description = "Create the input and output queues with duplicate detection. On by default; set false to turn it off. WARNING: the platform sets this only when a queue is created, so changing it (including setting false on queues created with detection, or leaving the default on queues created without it) replaces (deletes and recreates) the queues and their messages; drain the queues or use new queue names first. Queues that were created without detection need false to stay unchanged. Producers must set the message ID to a business key for it to have effect. Not available in the Basic tier (this module deploys Standard or Premium)."
   type        = bool
-  default     = false
+  default     = true
   nullable    = false
 }
 

@@ -132,7 +132,7 @@ Use `batch_size: 1` (the default) so each message becomes its own execution.
 
 **Delivery is at-least-once.** If completing a message fails after the hand-off (lock lost, connection error), Service Bus redelivers it and it is processed again. Make consumers idempotent by message ID.
 
-**Duplicate detection (optional).** If producers may resend a message, the deployed queues can discard a message whose message ID was already seen within a time window (`SERVICE_BUS_DUPLICATE_DETECTION=true`, accepted values `true` or `false`). Service Bus lets you set it only when a queue is created: changing it on existing queues fails provisioning (existing queues must be recreated, or new queue names used), producers must set the message ID to a business key, the Basic tier does not support it, and a longer window reduces throughput. See [Duplicate detection](../../../infra/README.md#duplicate-detection-optional).
+**Duplicate detection (on by default).** Producers retry, so the same message can arrive more than once. The deployed queues are created with duplicate detection: Service Bus discards a message whose message ID was already seen within a time window (10 minutes by default). `SERVICE_BUS_DUPLICATE_DETECTION=false` turns it off (accepted values `true` or `false`). It has effect only when producers set the message ID to a business key (for example the event or incident identifier). Service Bus lets you set it only when a queue is created: queues that were created without it need `SERVICE_BUS_DUPLICATE_DETECTION=false` (or must be recreated, or new queue names used), because changing it on existing queues fails provisioning with error 40000. The Basic tier does not support it, and a longer window reduces throughput. See [Duplicate detection](../../../infra/README.md#duplicate-detection-on-by-default).
 
 **Polling interval.** The worker reads `polling_interval_seconds` from the saved pipeline when it first schedules it. If the setting is absent it uses the worker's `DEFAULT_POLLING_INTERVAL_SECONDS` (60 seconds when the deployment sets it in App Configuration, as the basic-mode post-provision hook does, otherwise the code default of 300), not the catalog default, so set it explicitly. Only pipelines attached to a vault are polled, and the scheduler's check interval (`SCHEDULER_SLEEP_INTERVAL_SECONDS`, 5 seconds by default) is the lower bound.
 
@@ -140,5 +140,5 @@ Use `batch_size: 1` (the default) so each message becomes its own execution.
 
 1. **Peek-lock receive**: a message is locked while ContentFlow hands it off, never deleted before the work is queued
 2. **Claim check**: large payloads stay in Blob Storage; the message carries a reference to an allowed storage account
-3. **Deterministic message IDs**: duplicate output messages can be detected by consumers (delivery is at-least-once)
+3. **Deterministic message IDs**: duplicate output messages can be detected by consumers (delivery is at-least-once), and the deployed queues discard repeated message IDs by default (duplicate detection)
 4. **Dead-letter queues**: monitor them for invalid, incomplete (`ContentValidationFailed`), or repeatedly failing messages
