@@ -269,7 +269,7 @@ Run 1, 2026-11-16, from `contentflow-lib` with the shared test venv (`$env:PYTHO
 | AC-21 | `T::test_ac21_catalog_entry_registered_and_complete` | TARGETED, CATALOG | Pass; `True` |
 | AC-22 | `T::test_ac22_invalid_configuration_rejected` (9 cases), `test_ac22_fail_pipeline_off_requires_continue_on_error`, `test_ac22_template_file_or_folder_not_found` | TARGETED | Pass |
 | AC-23 | Existing library tests | FULL | Pass: 29 baseline tests pass; only `test_tsv_delimiter` fails (pre-existing) |
-| AC-24 | Name search over the repository, run by the conductor (T015) | conductor | Pending (not run by this run) |
+| AC-24 | Conductor name search over the worktree with the external list, 2026-11-16: 0 hits (T015) | conductor | Pass: 0 hits |
 | AC-25 | `T::test_ac25_logs_and_errors_exclude_values` (`continue_on_error` false and true; `caplog` at DEBUG, `debug_mode` true) | TARGETED | Pass; the raw engine message does quote the sentinel (checked), so the test is meaningful |
 | AC-26 | `T::test_ac26_error_field_write_failure_is_sanitized` | TARGETED | Pass |
 | AC-27 | `D::test_ac27_defang_internationalized_and_lookalike_domains` | TARGETED | Pass |
@@ -279,5 +279,19 @@ Run 1, 2026-11-16, from `contentflow-lib` with the shared test venv (`$env:PYTHO
 
 **Notes from the run**
 - T002 fallback (plan D3): `uv lock` failed three times with a TLS handshake error against the PyPI file host (`files.pythonhosted.org`), and `uv lock --offline` cannot resolve from the cache. `uv.lock` is unchanged (it already pins `jinja2 3.1.6`); follow-up T002a (refresh from a network where the file host is reachable) is recorded in tasks.md.
-- Defang scaling on hostile input (extra, beyond the plan): the label count of the domain rule is capped at 126 and the email local part must start at the start of a character run, so 160 KB inputs such as `a.a.a.…` or `1.1.1.…` take about 1 to 2 seconds and grow linearly (`D::test_defang_handles_hostile_input_in_bounded_time`).
+- Defang scaling on hostile input: superseded by fix run 1 below (the first cap on the label count was not enough).
 - T011 (template-file confinement) was written inside the same module as T007, so the T010 tests were not run red first; the mutation check above shows they fail when the confinement is removed.
+
+**Fix run 1 (pre-review findings F1 to F7), 2026-11-16** — `TARGETED` → **122 passed, exit 0** (63 in `test_defang.py`, 59 in `test_template_renderer_executor.py`); `FULL` → **151 passed, 1 failed (`test_tsv_delimiter`, known), exit 1** (29 baseline + 122); `CATALOG` → `True`. `uv.lock` untouched (F8 stays follow-up T002a).
+
+| Finding | Change | Tests (D = `test_defang.py`, T = `test_template_renderer_executor.py`) | Result |
+|---|---|---|---|
+| F1 (HIGH, ReDoS) | Domain rule anchored at the start of each dotted chain (not inside a label, not right after `label.`), labels no longer length- or edge-checked, so each chain is scanned once; email local part anchored at the start of a character run; long values processed in chunks of about 8 KB cut after whitespace so the GIL is released between chunks | `D::test_defang_handles_hostile_input_in_bounded_time` (13 shapes of 200 KB each, including `("a-"*31+"1.")*N`; each < 1 s, slowest 0.13 s; the reviewer's shape 0.03 s, it took 13.9 s for 57.6 KB before), `D::test_defang_long_text_is_processed_in_chunks_without_splitting_matches`, `D::test_defang_leading_dot_and_underscore_labels_are_still_defanged`, `T::test_event_loop_keeps_responding_while_rendering_a_large_value` (3 MB value; ticker gap < 0.25 s; fails with chunking disabled: mutation check) | Pass |
+| F2 (HIGH) | Every http/https scheme inside a URL is rewritten; dots and `@` already bracketed are skipped, so one pass equals two | `D::test_ac10_nested_urls_have_every_scheme_rewritten`, `D::test_ac10_already_bracketed_dots_are_left_alone`, `D::test_ac10_defang_is_idempotent` (7 new inputs, no `[[`), `T::test_ac11_defang_values_with_filter_is_idempotent` (nested URL, filter plus `defang_values`) | Pass |
+| F3 (MEDIUM) | IPv4 lookahead `(?![0-9]\|\.[0-9]\|\.[^\W_])`; a host name that begins with an address is a domain | `D::test_ac07_host_names_that_begin_with_an_address` (`192.0.2.10.nip.io`, `1.2.3.4.example.com`, sentence period kept) | Pass |
+| F4 (MEDIUM) | `asyncio.wait_for` around the render with `max(timeout_secs - 1, 0.9 * timeout_secs)`; a timeout reports `Template rendering failed: TimeoutError` (null output plus error field with `continue_on_error`, sanitized raise otherwise) | `T::test_render_timeout_follows_the_render_error_path` (both modes), `T::test_render_timeout_is_slightly_shorter_than_timeout_secs` | Pass |
+| F5 | AC-24 evidence recorded (row above) | — | Done |
+| F6 (LOW) | The failure path runs after the `except` block, so the raised `TemplateRenderError` has no `__context__` or `__cause__` | `T::test_sanitized_errors_carry_no_original_exception` (4 failure kinds, also no template-engine frame in the traceback), plus asserts in `T::test_ac12_render_failure_stops_pipeline_by_default` and `T::test_ac26_error_field_write_failure_is_sanitized` | Pass |
+| F7 (LOW) | Octets 0 to 255 with optional leading zeros | `D::test_ac07_octets_accept_leading_zeros`, `D::test_ac07_out_of_range_octets_are_not_addresses` | Pass |
+
+Deviation from the review recommendation for F1: tokens longer than 253 characters are not skipped. The domain rule is linear by construction instead, because skipping would let a comma-separated list of indicators longer than 253 characters (no whitespace) escape defanging. Plan section 5.3 (the label and domain patterns) is superseded by `contentflow/utils/defang.py`; spec behavior (AC-04 to AC-10, AC-27) is unchanged and its tests pass unchanged.

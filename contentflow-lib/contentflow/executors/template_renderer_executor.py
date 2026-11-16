@@ -44,6 +44,8 @@ logger = logging.getLogger("contentflow.executors.template_renderer")
 
 _INLINE_TEMPLATE_NAME = "<template>"
 _OUTPUT_FORMATS = ("html", "text")
+# Margin between the internal render timeout and timeout_secs (seconds).
+_TIMEOUT_MARGIN_SECS = 1.0
 
 
 class TemplateRenderError(Exception):
@@ -110,7 +112,9 @@ class TemplateRendererExecutor(ParallelExecutor):
         - fail_pipeline_on_error (bool): Default true. false requires
           ``continue_on_error`` true.
         - max_concurrent (int), timeout_secs (int), enabled, condition,
-          debug_mode: as for every parallel executor.
+          debug_mode: as for every parallel executor. A render that takes
+          longer than slightly less than ``timeout_secs`` fails like any other
+          render error ("Template rendering failed: TimeoutError").
 
     Example:
         ```yaml
@@ -319,31 +323,55 @@ class TemplateRendererExecutor(ParallelExecutor):
         context = dict(content.data or {})
         context["content_id"] = canonical_id
 
+        # The failure path below runs outside the ``except`` block on purpose:
+        # an exception raised there carries no ``__context__`` or ``__cause__``,
+        # so nothing (traceback, frames, engine message) keeps the original
+        # exception, which can quote content values, reachable.
+        message = None
         try:
-            # Render off the event loop so the per-item timeout applies.
-            rendered = await asyncio.to_thread(self._template.render, context)
+            # Render off the event loop, with an internal timeout slightly
+            # shorter than timeout_secs, so that a slow render follows the
+            # render-error path (the worker thread cannot be cancelled and
+            # finishes in the background).
+            rendered = await asyncio.wait_for(
+                asyncio.to_thread(self._template.render, context),
+                timeout=self._render_timeout(),
+            )
             self._set_nested(content.data, self.output_field, rendered)
         except Exception as exc:
             message = self._safe_error_message(exc)
-            if not self.continue_on_error:
-                raise TemplateRenderError(message) from None
-            try:
-                self._set_nested(content.data, self.output_field, None)
-                self._set_nested(content.data, self._error_field, message)
-            except Exception:
-                raise TemplateRenderError(message) from None
-            logger.warning(
-                f"{self.id}: template rendering failed for {canonical_id}; "
-                f"continuing ({message})"
-            )
+
+        if message is None:
+            if self.debug_mode:
+                logger.debug(
+                    f"{self.id}: rendered {canonical_id} from {self._template_name} "
+                    f"({len(rendered)} characters)"
+                )
             return content
 
-        if self.debug_mode:
-            logger.debug(
-                f"{self.id}: rendered {canonical_id} from {self._template_name} "
-                f"({len(rendered)} characters)"
-            )
+        if not self.continue_on_error:
+            raise TemplateRenderError(message) from None
+
+        error_field_written = False
+        try:
+            self._set_nested(content.data, self.output_field, None)
+            self._set_nested(content.data, self._error_field, message)
+            error_field_written = True
+        except Exception:
+            pass
+        if not error_field_written:
+            raise TemplateRenderError(message) from None
+
+        logger.warning(
+            f"{self.id}: template rendering failed for {canonical_id}; "
+            f"continuing ({message})"
+        )
         return content
+
+    def _render_timeout(self) -> float:
+        """Render time limit: slightly shorter than ``timeout_secs``."""
+        timeout = float(self.timeout_secs)
+        return max(timeout - _TIMEOUT_MARGIN_SECS, timeout * 0.9)
 
     @staticmethod
     def _set_nested(data: Dict[str, Any], path: str, value: Any) -> None:

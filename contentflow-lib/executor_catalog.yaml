@@ -6368,7 +6368,7 @@ executor_catalog:
       timeout_secs:
         type: integer
         title: "Timeout Seconds"
-        description: "Timeout per content item in seconds"
+        description: "Timeout per content item in seconds. A render that takes longer fails like any other render error (TimeoutError)."
         required: false
         default: 300
         min: 10

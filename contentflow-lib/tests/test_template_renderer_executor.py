@@ -5,9 +5,12 @@ Only synthetic values are used: ``example.com`` / ``example.net`` /
 198.51.100.0/24).
 """
 
+import asyncio
 import builtins
 import copy
 import logging
+import time
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -174,6 +177,8 @@ async def test_ac12_render_failure_stops_pipeline_by_default():
     assert "rendered" not in content.data
     assert "rendered_error" not in content.data
     assert SENTINEL not in str(exc_info.value)
+    assert exc_info.value.__context__ is None
+    assert exc_info.value.__cause__ is None
 
 
 @pytest.mark.asyncio
@@ -372,12 +377,59 @@ async def test_ac11_defang_filter_is_available_without_defang_values():
 @pytest.mark.asyncio
 async def test_ac11_defang_values_with_filter_is_idempotent():
     executor = TemplateRendererExecutor(
-        id="t", settings=_settings(template="{{ a | defang }}", defang_values=True)
+        id="t", settings=_settings(template="{{ a | defang }}|{{ b | defang }}", defang_values=True)
     )
 
-    result = await _run(executor, _make_content({"a": "http://bad.example.net/x"}))
+    result = await _run(
+        executor,
+        _make_content(
+            {
+                "a": "http://bad.example.net/x",
+                "b": "https://login.example.org/redirect?url=https://evil.example.net/x",
+            }
+        ),
+    )
 
-    assert result.data["rendered"] == "hxxp[://]bad[.]example[.]net/x"
+    # The filter and defang_values both run: two passes give the one-pass text.
+    assert result.data["rendered"] == (
+        "hxxp[://]bad[.]example[.]net/x"
+        "|hxxps[://]login[.]example[.]org/redirect?url=hxxps[://]evil[.]example[.]net/x"
+    )
+
+
+@pytest.mark.asyncio
+async def test_event_loop_keeps_responding_while_rendering_a_large_value():
+    # Mostly plain prose: the regular expression then scans long stretches
+    # without calling back into Python, which is what holds the GIL.
+    prose = "The user signed in and the session ended without an incident. "
+    big = prose * 50_000 + "Contact a.example.com or 192.0.2.1 at https://x.example.net/p."  # about 3 MB
+    executor = TemplateRendererExecutor(
+        id="t",
+        settings=_settings(template="{{ big }}", defang_values=True, output_format="text"),
+    )
+    gaps = []
+    stop = asyncio.Event()
+
+    async def ticker():
+        last = time.perf_counter()
+        while not stop.is_set():
+            await asyncio.sleep(0.005)
+            now = time.perf_counter()
+            gaps.append(now - last)
+            last = now
+
+    task = asyncio.create_task(ticker())
+    started = time.perf_counter()
+    result = await _run(executor, _make_content({"big": big}))
+    elapsed = time.perf_counter() - started
+    stop.set()
+    await task
+
+    assert result.data["rendered"].endswith(
+        "Contact a[.]example[.]com or 192[.]0[.]2[.]1 at hxxps[://]x[.]example[.]net/p."
+    )
+    assert len(gaps) >= 5, f"the loop ran only {len(gaps)} times in {elapsed:.2f}s"
+    assert max(gaps) < 0.25, f"the loop was blocked for {max(gaps):.2f}s (render took {elapsed:.2f}s)"
 
 
 # ---------------------------------------------------------------------------
@@ -489,6 +541,84 @@ async def test_ac26_error_field_write_failure_is_sanitized(caplog):
     assert content.executor_logs[-1].errors == [message]
     assert content.data == {"email": SENTINEL}
     assert SENTINEL not in caplog.text
+    assert exc_info.value.__context__ is None
+    assert exc_info.value.__cause__ is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "settings, data",
+    [
+        # Engine message quotes the sentinel key.
+        ({"template": "{{ lookup[key] }}"}, {"lookup": {}, "key": SENTINEL}),
+        # Unsafe attribute (security error).
+        ({"template": "{{ title.__class__.__mro__ }}"}, {"title": SENTINEL}),
+        # The error field cannot be written either.
+        (
+            {"template": "{{ missing }}", "continue_on_error": True, "output_field": "email.body"},
+            {"email": SENTINEL},
+        ),
+        # The output field cannot be written after a successful render.
+        ({"template": "ok", "output_field": "email.body"}, {"email": SENTINEL}),
+    ],
+)
+async def test_sanitized_errors_carry_no_original_exception(settings, data):
+    executor = TemplateRendererExecutor(id="t", settings=_settings(**settings))
+
+    with pytest.raises(TemplateRenderError) as exc_info:
+        await _run(executor, _make_content(dict(data)))
+
+    error = exc_info.value
+    assert error.__context__ is None
+    assert error.__cause__ is None
+    assert SENTINEL not in str(error)
+    # No traceback frame belongs to the template engine or holds its error.
+    frames = []
+    tb = error.__traceback__
+    while tb is not None:
+        frames.append(tb.tb_frame.f_code.co_filename)
+        tb = tb.tb_next
+    assert not any("jinja2" in name for name in frames)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("continue_on_error", [False, True])
+async def test_render_timeout_follows_the_render_error_path(continue_on_error):
+    executor = TemplateRendererExecutor(
+        id="t", settings=_settings(timeout_secs=2, continue_on_error=continue_on_error)
+    )
+    assert executor._render_timeout() == pytest.approx(1.8)
+
+    def slow_render(context):
+        time.sleep(2.6)  # longer than the item timeout; the thread finishes in the background
+        return SENTINEL
+
+    executor._template = SimpleNamespace(render=slow_render)
+    content = _make_content({"title": "T"})
+    message = "Template rendering failed: TimeoutError"
+
+    if continue_on_error:
+        result = await _run(executor, content)
+        assert result.data["rendered"] is None
+        assert result.data["rendered_error"] == message
+        assert result.executor_logs[-1].status == "completed"
+    else:
+        with pytest.raises(TemplateRenderError) as exc_info:
+            await _run(executor, content)
+        # The internal timeout fired first: a sanitized render error, not the
+        # bare TimeoutError of the item-level wait.
+        assert str(exc_info.value) == message
+        assert exc_info.value.__context__ is None
+        assert content.executor_logs[-1].status == "failed"
+        assert content.executor_logs[-1].errors == [message]
+        assert "rendered" not in content.data
+
+
+def test_render_timeout_is_slightly_shorter_than_timeout_secs():
+    for timeout_secs, expected in [(300, 299.0), (10, 9.0), (1, 0.9)]:
+        executor = TemplateRendererExecutor(id="t", settings=_settings(timeout_secs=timeout_secs))
+        assert executor._render_timeout() == pytest.approx(expected)
+        assert executor._render_timeout() < timeout_secs
 
 
 def test_ac28_extensions_disabled():

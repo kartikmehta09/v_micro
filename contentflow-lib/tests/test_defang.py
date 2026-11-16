@@ -87,12 +87,20 @@ def test_ac09_defang_leaves_ordinary_text_unchanged():
         "ex\u0430mple.com",
         "b\u00fccher.example",
         "xn--bcher-kva.example",
+        "https://login.example.org/redirect?url=https://evil.example.net/x",
+        "http://a.example.com/?next=http://b.example.net/?u=https://c.example.org/z.",
+        "https://a.example.com/?u=hxxp[://]b[.]example[.]net",
+        "192.0.2.10.nip.io",
+        "1.2.3.4.example.com",
+        "010.000.000.001",
+        "a[.]b.example.com",
     ],
 )
 def test_ac10_defang_is_idempotent(text):
     once = defang(text)
     assert once != text
     assert defang(once) == once
+    assert "[[" not in once and "]]" not in once
 
 
 def test_ac10_defang_keeps_markup_type():
@@ -124,18 +132,106 @@ def test_defang_mixed_indicators_in_one_text():
     )
 
 
+def test_ac10_nested_urls_have_every_scheme_rewritten():
+    assert defang("https://login.example.org/redirect?url=https://evil.example.net/x") == (
+        "hxxps[://]login[.]example[.]org/redirect?url=hxxps[://]evil[.]example[.]net/x"
+    )
+    assert defang("http://a.example.com/?next=http://b.example.net/?u=https://c.example.org/z.") == (
+        "hxxp[://]a[.]example[.]com/?next=hxxp[://]b[.]example[.]net/?u=hxxps[://]c[.]example[.]org/z."
+    )
+    assert defang("HTTP://a.example.com/?u=HTTPS://b.example.net") == (
+        "hxxp[://]a[.]example[.]com/?u=hxxps[://]b[.]example[.]net"
+    )
+
+
+def test_ac10_already_bracketed_dots_are_left_alone():
+    # A URL that already holds defanged text: no double brackets, same on a second pass.
+    once = defang("https://a.example.com/?u=hxxp[://]b[.]example[.]net")
+    assert once == "hxxps[://]a[.]example[.]com/?u=hxxp[://]b[.]example[.]net"
+    assert defang(once) == once
+    # The filter followed by defang_values (two passes) gives the same text.
+    twice = defang(defang("Go https://a.example.com/x?u=https://b.example.net mail x.y@example.org"))
+    assert twice == defang("Go https://a.example.com/x?u=https://b.example.net mail x.y@example.org")
+
+
 @pytest.mark.parametrize(
-    "hostile",
+    "text, expected",
     [
-        "a." * 40000,
-        "a-" * 40000,
-        "a@" * 40000,
-        "http://." * 20000,
-        "a.b" * 30000,
-        "1." * 40000,
+        ("192.0.2.10.nip.io", "192[.]0[.]2[.]10[.]nip[.]io"),
+        ("1.2.3.4.example.com", "1[.]2[.]3[.]4[.]example[.]com"),
+        ("Host 198.51.100.7.example.net down", "Host 198[.]51[.]100[.]7[.]example[.]net down"),
+        # A sentence period after an address is still kept.
+        ("Source 192.0.2.10.", "Source 192[.]0[.]2[.]10."),
+        ("Source 192.0.2.10. Then", "Source 192[.]0[.]2[.]10. Then"),
     ],
 )
-def test_defang_handles_hostile_input_in_bounded_time(hostile):
+def test_ac07_host_names_that_begin_with_an_address(text, expected):
+    assert defang(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("010.000.000.001", "010[.]000[.]000[.]001"),
+        ("192.168.001.001", "192[.]168[.]001[.]001"),
+        ("255.255.255.255", "255[.]255[.]255[.]255"),
+        ("0.0.0.0", "0[.]0[.]0[.]0"),
+    ],
+)
+def test_ac07_octets_accept_leading_zeros(text, expected):
+    assert defang(text) == expected
+
+
+@pytest.mark.parametrize("text", ["256.1.1.1", "1.2.3.256", "1.1.1.1000", "0001.1.1.1"])
+def test_ac07_out_of_range_octets_are_not_addresses(text):
+    assert defang(text) == text
+
+
+def test_defang_leading_dot_and_underscore_labels_are_still_defanged():
+    assert defang("see .example.com") == "see .example[.]com"
+    assert defang("_a.evil.example.net") == "_a[.]evil[.]example[.]net"
+    assert defang("x.example.com,y.example.net,z.example.org") == (
+        "x[.]example[.]com,y[.]example[.]net,z[.]example[.]org"
+    )
+
+
+def test_defang_long_text_is_processed_in_chunks_without_splitting_matches():
+    sentence = "Contact a.example.com or 192.0.2.1 at https://x.example.net/p?u=http://y.example.org. "
+    text = sentence * 600  # about 50 KB, several chunks
+    assert len(text) > 3 * 8192
+    assert defang(text) == defang(sentence) * 600
+    # No whitespace at all: one chunk, still correct.
+    packed = "a.example.com," * 3000
+    assert defang(packed) == "a[.]example[.]com," * 3000
+
+
+# Hostile shapes: each is about 200 KB. The work must stay linear in the input
+# size (the reviewer's shape took 14 s for 58 KB before the domain rule was
+# anchored at the start of each dotted chain).
+_HOSTILE_SHAPES = {
+    "label63_digit_end": ("a-" * 31 + "1.", 200_000),
+    "single_label_dots": ("a.", 200_000),
+    "digit_dots": ("1.", 200_000),
+    "hyphens": ("a-", 200_000),
+    "ats": ("a@", 200_000),
+    "label63_letter_end": ("a" * 62 + "b.", 200_000),
+    "mixed": ("ab.1.", 200_000),
+    "double_dots": ("a..", 200_000),
+    "scheme_dot": ("http://.", 200_000),
+    "address_dots": ("192.0.2.10.", 200_000),
+    "underscore_labels": ("_a.", 200_000),
+    "email_local_run": ("a.b%c+d-", 200_000),
+    "punycode_labels": ("xn--a.", 200_000),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_HOSTILE_SHAPES))
+def test_defang_handles_hostile_input_in_bounded_time(name):
+    unit, size = _HOSTILE_SHAPES[name]
+    hostile = unit * (size // len(unit))
+
     started = time.perf_counter()
     defang(hostile)
-    assert time.perf_counter() - started < 5.0
+    elapsed = time.perf_counter() - started
+
+    assert elapsed < 1.0, f"{name}: {elapsed:.2f}s for {len(hostile)} characters"
