@@ -96,6 +96,8 @@ Synthetic values only: `example.com`, `example.net`, `example.org` domains and d
 - File names with a letter-only extension (`report.pdf`) have the shape of a domain and are defanged; this over-match is accepted as safe → AC-06.
 - URL schemes other than http/https keep their scheme; their host is defanged by the domain rule → AC-06.
 - IPv6 addresses are not defanged (out of scope).
+- Full-width and ideographic dots, an `@` in the user part of a URL (the scheme and every dot of `http://user@host/` are defanged, the `@` is not), and quoted or IP-literal email addresses (`"a b"@example.com`, `user@[192.0.2.1]`) are left as is → FR-005. (Added by the conductor on 2026-11-16 after the defang re-check.)
+- A domain or email directly followed by `://` is not a domain (a sentence period glued to a URL, `here.https://host/`): the URL rule rewrites the scheme → AC-10. (Added by the conductor on 2026-11-16 after the defang re-check.)
 - Output field with dot notation (`email.body`) creates intermediate objects; a path that crosses an existing non-object value fails like a render error, also when writing the error field → AC-26.
 - Escaping makes values safe in HTML text and quoted attribute values only; it does not make values safe as `javascript:` or `data:` URLs in `href`/`src`, nor inside script or style blocks (documented in the catalog and README) → FR-013.
 - Internationalized and look-alike domains (any script, or `xn--` labels) are defanged → AC-27.

@@ -397,16 +397,8 @@ async def test_ac11_defang_values_with_filter_is_idempotent():
     )
 
 
-@pytest.mark.asyncio
-async def test_event_loop_keeps_responding_while_rendering_a_large_value():
-    # Mostly plain prose: the regular expression then scans long stretches
-    # without calling back into Python, which is what holds the GIL.
-    prose = "The user signed in and the session ended without an incident. "
-    big = prose * 50_000 + "Contact a.example.com or 192.0.2.1 at https://x.example.net/p."  # about 3 MB
-    executor = TemplateRendererExecutor(
-        id="t",
-        settings=_settings(template="{{ big }}", defang_values=True, output_format="text"),
-    )
+async def _render_while_ticking(executor, content):
+    """Render ``content`` while a ticker coroutine measures event-loop gaps."""
     gaps = []
     stop = asyncio.Event()
 
@@ -420,14 +412,46 @@ async def test_event_loop_keeps_responding_while_rendering_a_large_value():
 
     task = asyncio.create_task(ticker())
     started = time.perf_counter()
-    result = await _run(executor, _make_content({"big": big}))
+    result = await _run(executor, content)
     elapsed = time.perf_counter() - started
     stop.set()
     await task
+    return result, gaps, elapsed
+
+
+@pytest.mark.asyncio
+async def test_event_loop_keeps_responding_while_rendering_a_large_value():
+    # Mostly plain prose: the regular expression then scans long stretches
+    # without calling back into Python, which is what holds the GIL.
+    prose = "The user signed in and the session ended without an incident. "
+    big = prose * 50_000 + "Contact a.example.com or 192.0.2.1 at https://x.example.net/p."  # about 3 MB
+    executor = TemplateRendererExecutor(
+        id="t",
+        settings=_settings(template="{{ big }}", defang_values=True, output_format="text"),
+    )
+
+    result, gaps, elapsed = await _render_while_ticking(executor, _make_content({"big": big}))
 
     assert result.data["rendered"].endswith(
         "Contact a[.]example[.]com or 192[.]0[.]2[.]1 at hxxps[://]x[.]example[.]net/p."
     )
+    assert len(gaps) >= 5, f"the loop ran only {len(gaps)} times in {elapsed:.2f}s"
+    assert max(gaps) < 0.25, f"the loop was blocked for {max(gaps):.2f}s (render took {elapsed:.2f}s)"
+
+
+@pytest.mark.asyncio
+async def test_event_loop_keeps_responding_with_no_whitespace_in_a_large_value():
+    # A comma-separated value of about 3 MB without any whitespace: the chunks
+    # are cut at the commas.
+    big = "plainword," * 300_000 + "a.example.com,192.0.2.1"
+    executor = TemplateRendererExecutor(
+        id="t",
+        settings=_settings(template="{{ big }}", defang_values=True, output_format="text"),
+    )
+
+    result, gaps, elapsed = await _render_while_ticking(executor, _make_content({"big": big}))
+
+    assert result.data["rendered"].endswith("plainword,a[.]example[.]com,192[.]0[.]2[.]1")
     assert len(gaps) >= 5, f"the loop ran only {len(gaps)} times in {elapsed:.2f}s"
     assert max(gaps) < 0.25, f"the loop was blocked for {max(gaps):.2f}s (render took {elapsed:.2f}s)"
 

@@ -5,6 +5,8 @@ Only synthetic indicators are used: ``example.com`` / ``example.net`` /
 198.51.100.0/24).
 """
 
+import random
+import re
 import time
 
 import pytest
@@ -205,6 +207,203 @@ def test_defang_long_text_is_processed_in_chunks_without_splitting_matches():
     assert defang(packed) == "a[.]example[.]com," * 3000
 
 
+# ---------------------------------------------------------------------------
+# Completeness (fix run 2)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("192.0.2.10-evil.com", "192[.]0[.]2[.]10-evil[.]com"),
+        ("1.2.3.4-static.isp.net", "1[.]2[.]3[.]4-static[.]isp[.]net"),
+        ("1.2.3.4a.com", "1[.]2[.]3[.]4a[.]com"),
+        ("192.0.2.10b\u00fccher.example", "192[.]0[.]2[.]10b\u00fccher[.]example"),
+        ("Host 192.0.2.10-evil.com down", "Host 192[.]0[.]2[.]10-evil[.]com down"),
+        # An address followed by a hyphen without a domain is still an address.
+        ("From 192.0.2.10-", "From 192[.]0[.]2[.]10-"),
+    ],
+)
+def test_ac07_host_names_that_start_with_an_address_are_one_domain(text, expected):
+    assert defang(text) == expected
+    assert defang(expected) == expected
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("Click here.https://evil.com/a", "Click here.hxxps[://]evil[.]com/a"),
+        ("Done.http://intranet:8080/x", "Done.hxxp[://]intranet:8080/x"),
+        ("x@evil.https://evil.net/p", "x@evil.hxxps[://]evil[.]net/p"),
+        ("evil.com.https://x.example.net", "evil[.]com.hxxps[://]x[.]example[.]net"),
+        ("see evil.example.comhttp://a.example.net", "see evil[.]example.comhxxp[://]a[.]example[.]net"),
+        ("192.0.2.10http://x.example.net/", "192[.]0[.]2[.]10hxxp[://]x[.]example[.]net/"),
+        ("(portal.example.net)https://a.example.org", "(portal[.]example[.]net)hxxps[://]a[.]example[.]org"),
+    ],
+)
+def test_urls_glued_to_text_keep_no_live_scheme(text, expected):
+    assert defang(text) == expected
+    assert defang(expected) == expected
+    assert not re.search(r"(?i)https?://", defang(text))
+
+
+def test_ac10_inner_scheme_is_rewritten_without_a_word_boundary():
+    assert defang("https://a.example.com/redirhttp://evil.example.net") == (
+        "hxxps[://]a[.]example[.]com/redirhxxp[://]evil[.]example[.]net"
+    )
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("see...192.0.2.10", "see...192[.]0[.]2[.]10"),
+        (".192.0.2.10", ".192[.]0[.]2[.]10"),
+        ("10.0.0.1..10.0.0.9", "10[.]0[.]0[.]1..10[.]0[.]0[.]9"),
+        ("a;192.0.2.10", "a;192[.]0[.]2[.]10"),
+    ],
+)
+def test_ac07_an_address_after_a_dot_is_defanged(text, expected):
+    assert defang(text) == expected
+    assert defang(expected) == expected
+
+
+@pytest.mark.parametrize("text", ["1.2.3.4.5", "999.1.1.1", "1.1.1.1.1.1", "256.1.1.1"])
+def test_ac07_dotted_numbers_that_are_not_addresses_are_unchanged(text):
+    assert defang(text) == text
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        # A decomposed accent (e + combining acute).
+        ("cafe\u0301.com", "cafe\u0301[.]com"),
+        # Devanagari (vowel signs and a virama are combining marks).
+        ("\u0939\u093f\u0928\u094d\u0926\u0940.com", "\u0939\u093f\u0928\u094d\u0926\u0940[.]com"),
+        ("example.\u092d\u093e\u0930\u0924", "example[.]\u092d\u093e\u0930\u0924"),
+        # Thai (tone marks are combining marks).
+        ("\u0e17\u0e35\u0e48\u0e19\u0e35\u0e48.com", "\u0e17\u0e35\u0e48\u0e19\u0e35\u0e48[.]com"),
+        ("Visit cafe\u0301.example.com now", "Visit cafe\u0301[.]example[.]com now"),
+        ("mail cafe\u0301@example.com", "mail cafe\u0301[@]example[.]com"),
+    ],
+)
+def test_ac27_combining_marks_are_part_of_a_label(text, expected):
+    assert defang(text) == expected
+    assert defang(expected) == expected
+
+
+def test_ac27_supplementary_plane_characters_do_not_hide_a_domain():
+    emoji, brahmi_mark = "\U0001F600", "\U00011001"
+    assert defang(f"{emoji}evil.example.com") == f"{emoji}evil[.]example[.]com"
+    assert defang(f"see evil.example.com{emoji}") == f"see evil[.]example[.]com{emoji}"
+    assert defang(f"k{brahmi_mark}a.example.com") == f"k{brahmi_mark}a[.]example[.]com"
+    assert defang(f"k{brahmi_mark}a@example.com") == f"k{brahmi_mark}a[@]example[.]com"
+    once = defang(f"{emoji}evil.example.com")
+    assert defang(once) == once
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        # A lone bracket next to a dot does not protect the dot.
+        ("http://a.example.com/x[.y.z]", "hxxp[://]a[.]example[.]com/x[[.]y[.]z]"),
+        ("http://a.example.com/x.]y", "hxxp[://]a[.]example[.]com/x[.]]y"),
+        # A complete "[.]" is left alone.
+        ("http://a.example.com/x[.]y", "hxxp[://]a[.]example[.]com/x[.]y"),
+    ],
+)
+def test_only_a_complete_bracketed_dot_is_left_alone(text, expected):
+    assert defang(text) == expected
+    assert defang(expected) == expected
+
+
+def test_defang_chunks_without_whitespace_are_cut_at_non_indicator_characters():
+    packed = "alpha.example.com," * 2000  # 36 KB, no whitespace
+    assert defang(packed) == "alpha[.]example[.]com," * 2000
+    unit = 'x@example.net;192.0.2.1|https://a.example.org/p?q=1"'  # '"' ends a URL
+    assert defang(unit * 800) == defang(unit) * 800
+    # No cut character at all: one piece, still correct.
+    solid = "a.example.com/" * 4000
+    assert defang(solid) == "a[.]example[.]com/" * 4000
+
+
+# ---------------------------------------------------------------------------
+# Fuzz-style checks (deterministic seed)
+# ---------------------------------------------------------------------------
+
+_FUZZ_URLS = [
+    "http://malware.example.com/payload",
+    "https://login.example.org/auth/reset.php?next=account.html&id=7",
+    "HTTP://UPPER.EXAMPLE.COM/A",
+    "https://login.example.org/redirect?url=https://evil.example.net/x",
+    "http://intranet:8080/x",
+    "https://192.0.2.10:8080/p.php",
+]
+_FUZZ_DOMAINS = [
+    "evil.example.com",
+    "portal.example.net",
+    "a-b.example.co.uk",
+    "xn--bcher-kva.example",
+    "b\u00fccher.example",
+    "cafe\u0301.example.com",
+    "\u0939\u093f\u0928\u094d\u0926\u0940.example.com",
+    "example.\u092d\u093e\u0930\u0924",
+    "report.pdf",
+]
+_FUZZ_ADDRESSES = ["192.0.2.10", "198.51.100.7", "010.000.000.001", "255.255.255.255", "10.0.0.1"]
+_FUZZ_EMAILS = ["analyst.one@example.com", "x@example.net", "caf\u00e9@example.org"]
+_FUZZ_WORDS = ["Click", "here", "Done", "alert", "Sender", "user", "signed", "in"]
+_FUZZ_INDICATORS = _FUZZ_URLS + _FUZZ_DOMAINS + _FUZZ_ADDRESSES + _FUZZ_EMAILS
+_FUZZ_SAFE_SEPARATORS = [" ", ", ", "; ", " (", ") ", "\n", " - ", ": ", " / "]
+_FUZZ_GLUE = ["", "", "", ".", "..", "...", "-", "_", "x", "1", "/", "@", ",", " ", "(", ")", "%", "+", "=", "?", ":"]
+_FUZZ_JUNK = [
+    ".", "-", "@", ":", "/", "[", "]", "x", "1", "\u0301", "com", "hxxp", "http://", "https://", "://",
+    "[.]", "[@]", "[://]", "..", "a.b", "1.2", "..",
+]
+_SAMPLES = 3000
+_LIVE_SCHEME = re.compile(r"(?i)https?://")
+
+
+def _fuzz_text(rng, separators, fragments, count_range):
+    parts = []
+    for _ in range(rng.randint(*count_range)):
+        parts.append(rng.choice(fragments))
+        parts.append(rng.choice(separators))
+    return "".join(parts)
+
+
+def test_fuzz_separated_indicators_leave_nothing_live():
+    rng = random.Random(20261116)
+    fragments = _FUZZ_INDICATORS + _FUZZ_WORDS
+    for _ in range(_SAMPLES):
+        text = _fuzz_text(rng, _FUZZ_SAFE_SEPARATORS, fragments, (1, 8))
+        once = defang(text)
+        assert defang(once) == once, text
+        assert not _LIVE_SCHEME.search(once), (text, once)
+        # Nothing but separators and prose remains once the defanged forms are removed.
+        stripped = re.sub(r"\[\.\]|\[@\]|\[://\]", "\x00", once)
+        assert "." not in stripped, (text, once)
+        assert "@" not in stripped, (text, once)
+        assert "://" not in stripped, (text, once)
+
+
+def test_fuzz_indicators_glued_to_other_text_keep_no_live_scheme():
+    rng = random.Random(20261117)
+    fragments = _FUZZ_INDICATORS + _FUZZ_WORDS
+    for _ in range(_SAMPLES):
+        text = _fuzz_text(rng, _FUZZ_GLUE, fragments, (2, 7))
+        once = defang(text)
+        assert defang(once) == once, text
+        assert not _LIVE_SCHEME.search(once), (text, once)
+
+
+def test_fuzz_arbitrary_fragments_are_idempotent():
+    rng = random.Random(20261118)
+    fragments = _FUZZ_INDICATORS + _FUZZ_WORDS + _FUZZ_JUNK
+    for _ in range(_SAMPLES):
+        text = _fuzz_text(rng, ["", "", " ", "."], fragments, (2, 9))
+        once = defang(text)
+        assert defang(once) == once, text
+
+
 # Hostile shapes: each is about 200 KB. The work must stay linear in the input
 # size (the reviewer's shape took 14 s for 58 KB before the domain rule was
 # anchored at the start of each dotted chain).
@@ -222,6 +421,13 @@ _HOSTILE_SHAPES = {
     "underscore_labels": ("_a.", 200_000),
     "email_local_run": ("a.b%c+d-", 200_000),
     "punycode_labels": ("xn--a.", 200_000),
+    "address_hyphens": ("1.1.1.1-", 200_000),
+    "combining_marks": ("e\u0301.", 200_000),
+    "devanagari_labels": ("\u0939\u093f\u0928\u094d.", 200_000),
+    "glued_schemes": ("a.https://", 200_000),
+    "bracketed_dots": ("[.]a.", 200_000),
+    "commas": ("x,", 200_000),
+    "tld_marks": ("a.\u0e17\u0e35\u0e48", 200_000),
 }
 
 
