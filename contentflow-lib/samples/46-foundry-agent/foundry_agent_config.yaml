@@ -32,7 +32,8 @@ pipelines:
             title: report.title
             description: report.text
 
-          # The output must match this schema (it mirrors the agent's output_schema). Invalid
+          # The output must match this schema. It mirrors the agent's output_schema and adds length
+          # limits, which strict structured outputs do not support in the agent definition. Invalid
           # output is retried max_output_retries times, then the item fails; it is never stored.
           output_schema:
             type: object

@@ -1,10 +1,13 @@
 """Unit tests for infra/scripts/publish_foundry_agents.py.
 
+Work item: SPEC-20261116-mariofonteles-foundry-agent-executor.
+
 The script is loaded from its file (it is not part of the library package). The
 Azure AI Projects client and the credential are patched on the loaded module, so
 no test calls a real Azure or Foundry endpoint.
 """
 
+import codecs
 import importlib.util
 import json
 from pathlib import Path
@@ -128,12 +131,28 @@ _INVALID_DEFINITIONS = [
     pytest.param(_without(SUMMARY_JSON, "instructions"), "instructions", id="missing-instructions"),
     pytest.param({**SUMMARY_JSON, "instructions": "   "}, "instructions", id="blank-instructions"),
     pytest.param({**SUMMARY_JSON, "name": "bad name!"}, "name", id="invalid-agent-name"),
+    pytest.param({**SUMMARY_JSON, "name": "a" * 64}, "name", id="agent-name-too-long"),
     pytest.param({**SUMMARY_JSON, "name": "-leading-hyphen"}, "name", id="agent-name-starts-with-hyphen"),
     pytest.param({**SUMMARY_JSON, "temperature": 0.2}, "unknown key 'temperature'", id="unknown-key"),
     pytest.param(
         {**SUMMARY_JSON, "output_schema": {"name": "result", "schema": {"type": "not-a-type"}}},
         "output_schema",
         id="invalid-output-schema",
+    ),
+    pytest.param(
+        {**SUMMARY_JSON, "output_schema": {"name": "result", "schema": {"$schema": ["not", "a", "uri"], "type": "object"}}},
+        "output_schema.schema",
+        id="output-schema-unhashable-dialect",
+    ),
+    pytest.param(
+        {**SUMMARY_JSON, "output_schema": {"name": "result", "schema": {"$schema": 5, "type": "object"}}},
+        "output_schema.schema",
+        id="output-schema-non-string-dialect",
+    ),
+    pytest.param(
+        {**SUMMARY_JSON, "output_schema": {"name": "r" * 65, "schema": {"type": "object"}}},
+        "output_schema.name",
+        id="output-schema-name-too-long",
     ),
     pytest.param(
         {**SUMMARY_JSON, "output_schema": {"schema": {"type": "object"}}},
@@ -195,6 +214,86 @@ def test_ac17_empty_folder_is_an_error(script, sdk, tmp_path, capsys):
     folder = _definitions_dir(tmp_path, {"notes.txt": "nothing to publish"})
     assert script.main(["--definitions", str(folder), "--dry-run"]) == 1
     assert "no definition files" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("bad_schema", [{"$schema": ["not", "a", "uri"]}, {"$schema": 5}, {"$schema": {}}], ids=["list", "int", "dict"])
+def test_ac17_malformed_schema_dialect_is_reported_and_other_files_are_still_checked(script, sdk, tmp_path, capsys, bad_schema):
+    """A non-string '$schema' fails inside the JSON schema library; it must be one invalid file, not a crash."""
+    folder = _definitions_dir(
+        tmp_path,
+        {
+            "a-bad-dialect.json": {
+                **SUMMARY_JSON,
+                "output_schema": {"name": "result", "schema": {**bad_schema, "type": "object"}},
+            },
+            "b-no-model.json": _without(SUMMARY_JSON, "model"),
+            "c-valid.yaml": TRIAGE_YAML,
+        },
+    )
+
+    exit_code = script.main(["--definitions", str(folder), "--dry-run"])
+
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert "invalid" in captured.err and "a-bad-dialect.json" in captured.err
+    assert "not a valid JSON schema" in captured.err
+    # The remaining files were still checked
+    assert "b-no-model.json" in captured.err and "model" in captured.err
+    assert "c-valid.yaml" not in captured.err
+    assert "2 of 3 definition file(s) invalid" in captured.err
+    sdk.client_class.assert_not_called()
+
+
+def test_ac17_unexpected_validation_failure_is_reported_for_that_file_only(script, sdk, tmp_path, capsys, monkeypatch):
+    folder = _definitions_dir(tmp_path, {"a.json": SUMMARY_JSON, "b.json": {**SUMMARY_JSON, "name": "other-agent"}})
+    original = script.validate_definition
+
+    def flaky(definition):
+        if definition.get("name") == "summary-agent":
+            raise RuntimeError("boom with details that must not be printed")
+        return original(definition)
+
+    monkeypatch.setattr(script, "validate_definition", flaky)
+
+    assert script.main(["--definitions", str(folder), "--dry-run"]) == 1
+    err = capsys.readouterr().err
+    assert "a.json" in err and "RuntimeError" in err and "boom with details" not in err
+    assert "b.json" not in err  # the other file was validated and is fine
+    sdk.client_class.assert_not_called()
+
+
+@pytest.mark.parametrize("length, valid", [(1, True), (63, True), (64, False)])
+def test_agent_name_length_limit(script, sdk, tmp_path, capsys, length, valid):
+    folder = _definitions_dir(tmp_path, {"a.json": {**SUMMARY_JSON, "name": "a" * length}})
+    exit_code = script.main(["--definitions", str(folder), "--dry-run"])
+    captured = capsys.readouterr()
+    assert (exit_code == 0) is valid
+    assert ("valid " + "a" * length in captured.out) if valid else ("'name' must be 1-63" in captured.err)
+
+
+@pytest.mark.parametrize("length, valid", [(1, True), (64, True), (65, False)])
+def test_output_schema_name_length_limit(script, sdk, tmp_path, capsys, length, valid):
+    definition = {**SUMMARY_JSON, "output_schema": {"name": "s" * length, "schema": {"type": "object"}}}
+    folder = _definitions_dir(tmp_path, {"a.json": definition})
+    exit_code = script.main(["--definitions", str(folder), "--dry-run"])
+    captured = capsys.readouterr()
+    assert (exit_code == 0) is valid
+    assert valid or "'output_schema.name' must be 1-64" in captured.err
+
+
+def test_definition_files_with_a_byte_order_mark_are_read(script, sdk, tmp_path, capsys):
+    folder = tmp_path / "agents"
+    folder.mkdir()
+    (folder / "a-bom.json").write_bytes(codecs.BOM_UTF8 + json.dumps(SUMMARY_JSON).encode("utf-8"))
+    (folder / "b-bom.yaml").write_bytes(codecs.BOM_UTF8 + TRIAGE_YAML.encode("utf-8"))
+
+    exit_code = script.main(["--definitions", str(folder), "--dry-run"])
+
+    captured = capsys.readouterr()
+    assert exit_code == 0, captured.err
+    assert "valid summary-agent" in captured.out and "valid content-triage" in captured.out
+    assert captured.err == ""
+    sdk.client_class.assert_not_called()
 
 
 # ---------------------------------------------------------------------------

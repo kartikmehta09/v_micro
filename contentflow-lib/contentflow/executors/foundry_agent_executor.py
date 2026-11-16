@@ -7,17 +7,19 @@ import re
 import time
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
+from datetime import datetime
 from typing import Any, AsyncIterator, Dict, List, Optional, Tuple, Union
 
 import openai
 from jsonschema import ValidationError as JsonSchemaValidationError
-from jsonschema.exceptions import SchemaError as JsonSchemaError
 from jsonschema.validators import validator_for
+from referencing import Registry, Resource
+from referencing.jsonschema import DRAFT202012
 
 from agent_framework import WorkflowContext
 
 from ..connectors.foundry_project_connector import FoundryProjectConnector
-from ..models import Content
+from ..models import Content, ExecutorLogEntry
 from .parallel_executor import ParallelExecutor
 
 logger = logging.getLogger("contentflow.executors.foundry_agent_executor")
@@ -39,9 +41,10 @@ _AGENT_NAME_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
 _LABEL_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 _SAFE_TOKEN_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
 
-# Data tags inside serialized values are neutralized so a value cannot open or close a block.
-# ``\u003c`` is a valid JSON escape, so the block still decodes to the original value.
-_DATA_TAG_RE = re.compile(r"<(?=\s*/?\s*data)", re.IGNORECASE)
+# Values are serialized as JSON and every ``<`` and ``>`` in the result is escaped as ``\u003c`` and
+# ``\u003e``. JSON has no ``<`` or ``>`` outside strings and both are valid escapes inside them, so
+# the block still decodes to the original value and no value can contain a tag of any spelling
+# (case variants, whitespace, or zero-width characters between the characters of a tag).
 
 _DATA_NOTICE = (
     "The content inside each data block below (a block opens with a data tag that has a name "
@@ -54,6 +57,8 @@ _APPROVAL_TYPE_SUFFIXES = ("approval_request", "consent_request")
 # Tool calls the service executes itself. Any other item type ending in ``_call`` (function_call,
 # custom_tool_call, computer_call, local_shell_call, shell_call, apply_patch_call, ...) needs the
 # caller to execute it, which this executor never does, so it fails the item.
+# The Foundry tool call types (from ``azure_ai_search_call`` on) are the tool call kinds of
+# AgentResponseItemKind in the Azure.AI.Extensions.OpenAI documentation.
 _SERVICE_SIDE_CALL_TYPES = frozenset(
     {
         "file_search_call",
@@ -62,6 +67,15 @@ _SERVICE_SIDE_CALL_TYPES = frozenset(
         "image_generation_call",
         "mcp_call",
         "memory_search_call",
+        "azure_ai_search_call",
+        "bing_grounding_call",
+        "bing_custom_search_preview_call",
+        "openapi_call",
+        "azure_function_call",
+        "sharepoint_grounding_preview_call",
+        "fabric_dataagent_preview_call",
+        "browser_automation_preview_call",
+        "a2a_preview_call",
     }
 )
 
@@ -199,6 +213,28 @@ def _lookup(data: Dict[str, Any], path: str) -> Any:
     return current
 
 
+_REF_KEYWORDS = ("$ref", "$dynamicRef", "$recursiveRef")
+
+
+def _collect_refs(schema: Any) -> List[str]:
+    """Every reference keyword value found anywhere in a JSON schema document."""
+    refs: List[str] = []
+    stack = [schema]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if key in _REF_KEYWORDS and not isinstance(value, dict):
+                    if not isinstance(value, str):
+                        raise ValueError("reference keyword is not a string")
+                    refs.append(value)
+                else:
+                    stack.append(value)
+        elif isinstance(node, list):
+            stack.extend(node)
+    return refs
+
+
 def _try_loads(text: str) -> Any:
     try:
         return json.loads(text)
@@ -277,7 +313,9 @@ class FoundryAgentExecutor(ParallelExecutor):
         - prompt (str): Fixed text placed before the data (not instructions)
         - input_fields (list or dict, required): Dotted paths into content.data; a list uses
           each path as its block label, a dict maps label -> path
-        - output_schema (dict or JSON str): JSON schema the output must match
+        - output_schema (dict or JSON str): JSON schema the output must match. Only local ``$ref``
+          references (starting with ``#``) are allowed; a validator without retrieval never fetches
+          a remote or file schema
         - parse_response_as_json (bool): Parse the output as JSON.
           Default: true when output_schema is set, otherwise false
         - max_output_retries (int): Extra requests when the output is not valid. Default: 1 (0-5)
@@ -516,13 +554,34 @@ class FoundryAgentExecutor(ParallelExecutor):
                 raise ValueError(f"{self.id}: setting 'output_schema' is not valid JSON") from None
         if not isinstance(raw, dict):
             raise ValueError(f"{self.id}: setting 'output_schema' must be a JSON object")
-        validator_class = validator_for(raw)
         try:
+            validator_class = validator_for(raw)
             validator_class.check_schema(raw)
-        except JsonSchemaError:
+        except Exception:
+            # A SchemaError, or a malformed ``$schema`` that validator_for cannot look up
             raise ValueError(f"{self.id}: setting 'output_schema' is not a valid JSON schema") from None
+        self._require_local_refs(raw)
         self.output_schema = raw
-        self._validator = validator_class(raw)
+        # An empty registry has no retrieval: a reference that is not inside the schema can never
+        # be fetched (from a file or over the network) while validating agent output.
+        self._validator = validator_class(raw, registry=Registry())
+
+    def _require_local_refs(self, schema: Dict[str, Any]) -> None:
+        """Reject references that point outside the schema, and local ones that do not resolve."""
+        try:
+            refs = _collect_refs(schema)
+            if any(not ref.startswith("#") for ref in refs):
+                raise ValueError
+            if refs:
+                resource = Resource.from_contents(schema, default_specification=DRAFT202012)
+                resolver = Registry().with_resource("urn:foundry-agent:output-schema", resource).resolver_with_root(resource)
+                for ref in refs:
+                    resolver.lookup(ref)
+        except Exception:
+            raise ValueError(
+                f"{self.id}: setting 'output_schema' may only use local '$ref' references "
+                f"(starting with '#') that resolve inside the schema"
+            ) from None
 
     # -- processing -------------------------------------------------------------
 
@@ -588,17 +647,36 @@ class FoundryAgentExecutor(ParallelExecutor):
         started = _monotonic()
         deadline = started + self.timeout_secs - _BUDGET_MARGIN_SECONDS
         state = _AttemptState()
+        started_at = datetime.now()
 
+        # The original exception is never chained: a sanitized error is raised after the except
+        # block (outside it, Python sets no ``__context__``), so nothing can reach the service
+        # message, a value, or the output through the error object.
+        reason: Optional[str] = None
         try:
             message = self._build_message(content)
             output = await self._produce_output(connector, message, deadline, state)
-        except Exception as error:
-            reason = str(error) if isinstance(error, FoundryAgentError) else f"unexpected error ({type(error).__name__})"
+        except FoundryAgentError as error:
             if not self.continue_on_error:
-                if isinstance(error, FoundryAgentError):
-                    raise
-                raise FoundryAgentError(reason) from None
+                raise  # already sanitized and never chained
+            reason = str(error)
+        except Exception as error:
+            reason = f"unexpected error ({type(error).__name__})"
+
+        if reason is not None:
+            if not self.continue_on_error:
+                raise FoundryAgentError(reason)
             content.data[self.metadata_field] = self._metadata("failed", state, started, reason)
+            content.executor_logs.append(
+                ExecutorLogEntry(
+                    executor_id=self.id,
+                    start_time=started_at,
+                    end_time=datetime.now(),
+                    status="failed",
+                    details={},
+                    errors=[reason],
+                )
+            )
             logger.warning(
                 f"{self.id}: item {self._content_label(content)} failed and was recorded "
                 f"(agent={self.agent_name}, attempts={state.attempts}): {reason}"
@@ -651,7 +729,7 @@ class FoundryAgentExecutor(ParallelExecutor):
             if value is _MISSING:
                 raise FoundryAgentError(f"input field '{path}' not found")
             serialized = json.dumps(value, ensure_ascii=False, indent=2, default=str)
-            serialized = _DATA_TAG_RE.sub(r"\\u003c", serialized)
+            serialized = serialized.replace("<", "\\u003c").replace(">", "\\u003e")
             blocks.append(f'<data name="{label}">\n{serialized}\n</data>')
 
         parts = [self.prompt] if self.prompt else []
@@ -700,6 +778,7 @@ class FoundryAgentExecutor(ParallelExecutor):
 
             state.attempts += 1
             retry_after: Optional[float] = None
+            fatal: Optional[str] = None
             try:
                 response = await asyncio.wait_for(
                     connector.create_agent_response(
@@ -720,10 +799,15 @@ class FoundryAgentExecutor(ParallelExecutor):
             except asyncio.TimeoutError:
                 failure = "request timed out"
             except openai.OpenAIError as error:
-                if not _is_transient_error(error):
-                    raise FoundryAgentRequestError(_describe_service_error(error)) from None
                 failure = _describe_service_error(error)
-                retry_after = _retry_after_seconds(error)
+                if _is_transient_error(error):
+                    retry_after = _retry_after_seconds(error)
+                else:
+                    fatal = failure
+
+            # Raised here, outside the except blocks, so the service error is not chained
+            if fatal is not None:
+                raise FoundryAgentRequestError(fatal)
 
             if retries >= self.max_retries:
                 raise FoundryAgentRequestError(f"{failure}; retries exhausted after {state.attempts} attempts")

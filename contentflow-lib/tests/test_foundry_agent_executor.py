@@ -1,5 +1,7 @@
 """Unit tests for FoundryAgentExecutor and FoundryProjectConnector.
 
+Work item: SPEC-20261116-mariofonteles-foundry-agent-executor.
+
 All tests mock the Azure AI Projects client and the default Azure credential; no
 test calls a real Azure or Foundry endpoint.
 """
@@ -222,6 +224,7 @@ _INVALID_CONFIGURATIONS = [
     pytest.param({"project_endpoint": "${FOUNDRY_ENDPOINT_NOT_SET_FOR_TEST}"}, "project_endpoint", id="unresolved-env-var"),
     pytest.param({"agent_name": ...}, "agent_name", id="missing-agent-name"),
     pytest.param({"agent_name": "bad name!"}, "agent_name", id="invalid-agent-name"),
+    pytest.param({"agent_name": "a" * 64}, "agent_name", id="agent-name-too-long"),
     pytest.param({"agent_version": "${FOUNDRY_VERSION_NOT_SET_FOR_TEST}"}, "agent_version", id="unresolved-version-env-var"),
     pytest.param({"input_fields": ...}, "input_fields", id="missing-input-fields"),
     pytest.param({"input_fields": {}}, "input_fields", id="empty-input-fields"),
@@ -230,6 +233,33 @@ _INVALID_CONFIGURATIONS = [
     pytest.param({"input_fields": ["report.text", "report.text"]}, "input_fields", id="duplicate-labels"),
     pytest.param({"output_schema": "{not json"}, "output_schema", id="schema-not-json"),
     pytest.param({"output_schema": {"type": "not-a-type"}}, "output_schema", id="schema-not-valid"),
+    pytest.param(
+        {"output_schema": {"type": "object", "properties": {"s": {"$ref": "https://example.invalid/s.json"}}}},
+        "output_schema",
+        id="schema-remote-ref",
+    ),
+    pytest.param(
+        {"output_schema": {"type": "object", "properties": {"s": {"$ref": "severity.json"}}}},
+        "output_schema",
+        id="schema-relative-file-ref",
+    ),
+    pytest.param(
+        {"output_schema": {"$defs": {"a": {"$ref": "https://example.invalid/a.json#/x"}}, "type": "object"}},
+        "output_schema",
+        id="schema-remote-ref-inside-defs",
+    ),
+    pytest.param(
+        {"output_schema": {"type": "object", "properties": {"s": {"$dynamicRef": "https://example.invalid/d"}}}},
+        "output_schema",
+        id="schema-remote-dynamic-ref",
+    ),
+    pytest.param(
+        {"output_schema": {"type": "object", "properties": {"s": {"$ref": "#/$defs/missing"}}}},
+        "output_schema",
+        id="schema-unresolvable-local-ref",
+    ),
+    pytest.param({"output_schema": {"$schema": ["not", "a", "uri"], "type": "object"}}, "output_schema", id="schema-unhashable-dialect"),
+    pytest.param({"output_schema": {"$schema": 5, "type": "object"}}, "output_schema", id="schema-non-string-dialect"),
     pytest.param({"parse_response_as_json": False}, "parse_response_as_json", id="json-parsing-disabled-with-schema"),
     pytest.param({"max_output_retries": 9}, "max_output_retries", id="output-retries-too-high"),
     pytest.param({"output_field": "agent_run"}, "output_field", id="output-field-equals-metadata-field"),
@@ -251,6 +281,55 @@ _INVALID_CONFIGURATIONS = [
 def test_ac15_invalid_configuration_rejected(overrides, setting_name):
     with pytest.raises(ValueError, match=setting_name):
         FoundryAgentExecutor(id="triage", settings=_settings(**overrides))
+
+
+def test_ac15_agent_name_of_63_characters_is_valid():
+    executor = FoundryAgentExecutor(id="triage", settings=_settings(agent_name="a" * 63))
+    assert executor.agent_name == "a" * 63
+
+
+def test_ac15_validator_cannot_retrieve_remote_references(monkeypatch):
+    """The validator has an empty registry: a remote reference can never be fetched (F2)."""
+    import socket
+    import urllib.request
+
+    from referencing.exceptions import Unresolvable
+
+    attempts = []
+
+    def forbidden(*args, **_kwargs):
+        attempts.append(args)
+        raise AssertionError("network access attempted")
+
+    monkeypatch.setattr(urllib.request, "urlopen", forbidden)
+    monkeypatch.setattr(socket, "getaddrinfo", forbidden)
+
+    executor = FoundryAgentExecutor(id="triage", settings=_settings())
+    validator = executor._validator.evolve(schema={"$ref": "https://example.invalid/schema.json"})
+    with pytest.raises(Unresolvable):
+        list(validator.iter_errors({}))
+    # No retrieval was even attempted (a retrieval error would also surface as Unresolvable)
+    assert attempts == []
+
+
+async def test_ac15_local_refs_are_resolved_and_validated():
+    schema = {
+        "type": "object",
+        "properties": {"severity": {"$ref": "#/$defs/severity"}},
+        "required": ["severity"],
+        "$defs": {"severity": {"type": "string", "enum": ["low", "high"]}},
+    }
+    with FakeFoundry([_response(json.dumps({"severity": "low"}))]):
+        result = await _run(_settings(output_schema=schema))
+    assert result.data["agent_output"] == {"severity": "low"}
+
+    with FakeFoundry([_response(json.dumps({"severity": "other"}))]):
+        executor = FoundryAgentExecutor(id="triage", settings=_settings(output_schema=schema, max_output_retries=0))
+        with pytest.raises(Exception) as excinfo:
+            await executor.process_input(_content(), ctx=None)
+    assert str(excinfo.value).startswith("output does not match output_schema: rule '")
+    assert str(excinfo.value).endswith("(enum)")
+    assert "other" not in str(excinfo.value)
 
 
 def test_ac15_failure_defaults():
@@ -387,6 +466,39 @@ async def test_ac03_data_tags_in_values_are_neutralized():
     assert message.lower().count("</data") == 1
     assert message.count('<data name="report">') == 1
     # The block still decodes to the original value
+    block = message.split('<data name="report">\n', 1)[1].split("\n</data>", 1)[0]
+    assert json.loads(block) == hostile
+
+
+_TAG_VARIANTS = [
+    pytest.param("</data>", id="closing-tag"),
+    pytest.param('<data name="x">', id="opening-tag"),
+    pytest.param("<DATA>", id="upper-case"),
+    pytest.param("</Data >", id="mixed-case-with-space"),
+    pytest.param("< / data >", id="spaces-inside"),
+    pytest.param("<\u200b/data>", id="zero-width-space-before-slash"),
+    pytest.param("<\u2060data name='x'>", id="word-joiner-before-name"),
+    pytest.param("<\u00addata>", id="soft-hyphen-before-name"),
+    pytest.param("</\u200bdata\u200b>", id="zero-width-space-around-name"),
+    pytest.param("<\u200b/\u2060d\u00ada\u200bta>", id="zero-width-characters-inside-name"),
+    pytest.param("\uff1c/data\uff1e", id="fullwidth-closing-tag"),
+    pytest.param('\uff1cdata name="x"\uff1e', id="fullwidth-opening-tag"),
+    pytest.param("a > b < c && </data", id="bare-angle-brackets"),
+    pytest.param("<data\nname='x'>", id="newline-inside-tag"),
+]
+
+
+@pytest.mark.parametrize("hostile", _TAG_VARIANTS)
+async def test_ac03_every_angle_bracket_in_values_is_escaped(hostile):
+    """Any spelling of a tag inside a value stays inert: only the step's own tags carry ``<`` and ``>``."""
+    data = {"report": {"text": hostile}}
+    with FakeFoundry([_response()]) as fake:
+        await _run(_settings(), _content(data))
+
+    message = fake.sent_messages[0]
+    # One block: its opening tag and its closing tag are the only angle brackets in the message
+    assert message.count("<") == 2 and message.count(">") == 2
+    assert message.count('<data name="report">') == 1 and message.count("</data>") == 1
     block = message.split('<data name="report">\n', 1)[1].split("\n</data>", 1)[0]
     assert json.loads(block) == hostile
 
@@ -680,7 +792,17 @@ async def test_ac23_client_side_tool_call_fails_without_retry(item_type):
     assert "agent_output" not in content.data
 
 
-@pytest.mark.parametrize("item_type", ["web_search_call", "mcp_call", "file_search_call", "code_interpreter_call"])
+_SERVICE_SIDE_CALLS = [
+    "web_search_call", "mcp_call", "file_search_call", "code_interpreter_call", "image_generation_call",
+    "memory_search_call",
+    # Foundry tool calls (AgentResponseItemKind): executed by the service, no approval needed
+    "azure_ai_search_call", "bing_grounding_call", "bing_custom_search_preview_call", "openapi_call",
+    "azure_function_call", "sharepoint_grounding_preview_call", "fabric_dataagent_preview_call",
+    "browser_automation_preview_call", "a2a_preview_call",
+]
+
+
+@pytest.mark.parametrize("item_type", _SERVICE_SIDE_CALLS)
 async def test_ac23_service_side_tool_calls_are_accepted(item_type):
     response = _response(output_types=(item_type, "message"))
     with FakeFoundry([response]):
@@ -772,6 +894,12 @@ async def test_ac12_continue_on_error_records_failure():
     assert bad.data["agent_run"]["status"] == "failed"
     assert "incomplete" in bad.data["agent_run"]["error"]
     assert bad.data["agent_run"]["attempts"] == 1
+    # The failure is also an executor log entry with the sanitized reason (F5)
+    failed_logs = [entry for entry in bad.executor_logs if entry.status == "failed"]
+    assert len(failed_logs) == 1
+    assert failed_logs[0].executor_id == "triage"
+    assert failed_logs[0].errors == [bad.data["agent_run"]["error"]]
+    assert not [entry for entry in good.executor_logs if entry.status == "failed"]
     assert good.data["agent_output"] == VALID_OUTPUT
     assert good.data["agent_run"]["status"] == "completed"
 
@@ -898,6 +1026,66 @@ async def test_ac24_first_error_in_input_order_is_raised():
         executor = FoundryAgentExecutor(id="triage", settings=_settings(max_concurrent=3))
         with pytest.raises(Exception, match="404"):
             await executor.process_input(items, ctx=None)
+
+
+_NO_CHAIN_SCENARIOS = [
+    "client-error-echoing-data", "transient-exhausted", "not-json", "schema-violation", "approval",
+    "client-side-tool-call", "incomplete", "unexpected-exception",
+]
+
+
+@pytest.mark.parametrize("continue_on_error", [False, True], ids=["raised", "recorded"])
+@pytest.mark.parametrize("scenario", _NO_CHAIN_SCENARIOS)
+async def test_sanitized_errors_carry_no_original_exception(scenario, continue_on_error, monkeypatch, no_wait):
+    """Errors raised or recorded by the step never chain the original exception (F4)."""
+    marker = "CHAIN-MARKER-5e1f"
+    settings = _settings(continue_on_error=continue_on_error, max_retries=1, max_output_retries=0)
+    side_effect: Any = [_response()]
+
+    if scenario == "client-error-echoing-data":
+        echo = _client_error(400)
+        echo.message = f"rejected: {marker}"
+        side_effect = [echo]
+    elif scenario == "transient-exhausted":
+        error = _rate_limit()
+        error.message = f"throttled: {marker}"
+        side_effect = [error, error]
+    elif scenario == "not-json":
+        side_effect = [_response(f"not json {marker}")]
+    elif scenario == "schema-violation":
+        side_effect = [_response(json.dumps({"severity": marker, "category": "x"}))]
+    elif scenario == "approval":
+        side_effect = [_response(text=marker, output_types=("mcp_approval_request",))]
+    elif scenario == "client-side-tool-call":
+        side_effect = [_response(text=marker, output_types=("function_call",))]
+    elif scenario == "incomplete":
+        side_effect = [_response(text=marker, status="incomplete", incomplete_reason="max_output_tokens")]
+    elif scenario == "unexpected-exception":
+        def explode(self, content):
+            raise KeyError(marker)
+
+        monkeypatch.setattr(FoundryAgentExecutor, "_build_message", explode)
+
+    with FakeFoundry(side_effect=side_effect):
+        executor = FoundryAgentExecutor(id="triage", settings=settings)
+        content = _content()
+        if continue_on_error:
+            result = await executor.process_input(content, ctx=None)
+            error_text = result.data["agent_run"]["error"]
+            assert result.data["agent_run"]["status"] == "failed"
+            assert marker not in error_text
+            assert [e.errors for e in result.executor_logs if e.status == "failed"] == [[error_text]]
+            return
+        with pytest.raises(Exception) as excinfo:
+            await executor.process_input(content, ctx=None)
+
+    error = excinfo.value
+    assert type(error).__name__.startswith("FoundryAgent")
+    assert marker not in str(error)
+    assert error.__cause__ is None
+    assert error.__context__ is None
+    if scenario == "unexpected-exception":
+        assert str(error) == "unexpected error (KeyError)"
 
 
 async def test_connector_is_created_per_process_input_call():

@@ -31,6 +31,9 @@ output_schema:
   name: incident_triage
   description: Severity, category, and rationale of one incident report
   strict: true
+  # Strict structured outputs support only a subset of JSON Schema: no length keywords such as
+  # minLength or maxLength here. The pipeline step's output_schema can add such limits and enforces
+  # them on the returned output.
   schema:
     type: object
     properties:
@@ -39,11 +42,8 @@ output_schema:
         enum: [low, medium, high, critical]
       category:
         type: string
-        minLength: 1
-        maxLength: 40
       rationale:
         type: string
-        maxLength: 600
     required: [severity, category, rationale]
     additionalProperties: false
 

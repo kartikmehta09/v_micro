@@ -99,7 +99,8 @@ def _definition_files(folder: Path) -> List[Path]:
 
 def _read_definition(path: Path) -> LoadedDefinition:
     try:
-        text = path.read_text(encoding="utf-8")
+        # utf-8-sig: a byte order mark (written by some Windows editors) is skipped
+        text = path.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeDecodeError) as error:
         return path, None, f"cannot read file ({type(error).__name__})"
     try:
@@ -162,6 +163,9 @@ def _validate_output_schema(output_schema: Any) -> List[str]:
             validator_for(schema).check_schema(schema)
         except SchemaError as error:
             errors.append(f"'output_schema.schema' is not a valid JSON schema: {error.message}")
+        except Exception as error:
+            # For example a '$schema' that is not a string: validator_for fails before the check
+            errors.append(f"'output_schema.schema' is not a valid JSON schema ({type(error).__name__})")
 
     if output_schema.get("strict") is not None and not isinstance(output_schema["strict"], bool):
         errors.append("'output_schema.strict' must be true or false")
@@ -310,7 +314,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     valid: List[Tuple[Path, Dict[str, Any]]] = []
     invalid = 0
     for path, definition, load_error in loaded:
-        reasons = [load_error] if load_error else validate_definition(definition)
+        if load_error:
+            reasons = [load_error]
+        else:
+            try:
+                reasons = validate_definition(definition)
+            except Exception as error:
+                # An unexpected failure on one file is reported for that file; the others are still checked
+                reasons = [f"definition could not be validated ({type(error).__name__})"]
         if reasons:
             invalid += 1
             for reason in reasons:

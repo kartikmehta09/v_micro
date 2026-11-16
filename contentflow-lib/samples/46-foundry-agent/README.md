@@ -18,9 +18,10 @@ The use case is generic incident triage: each content item carries a report (`da
 - A Microsoft Foundry project with a model deployment that the definition's `model` refers to (edit `model` in the definition to match your deployment).
 - Sign in with the Azure CLI (`az login`) for local runs. In Azure the step uses the managed identity (set `AZURE_CLIENT_ID` for a user-assigned identity). There is no key setting.
 - The identity that **publishes** needs a role on the project that allows creating agent versions; the identity that **runs the pipeline** needs a role that allows invoking agents.
-- Set the project endpoint, for example in `samples/.env`:
+- Set the project endpoint. The pipeline snippet in step 4 loads it from `contentflow-lib/samples/.env`; the publishing script in step 2 does **not** read that file (it takes `--project-endpoint`), so also export the variable in your shell before step 2:
 
   ```bash
+  # contentflow-lib/samples/.env  (read by the step 4 snippet)
   FOUNDRY_PROJECT_ENDPOINT=https://<account>.services.ai.azure.com/api/projects/<project>
   ```
 
@@ -36,6 +37,18 @@ uv run --project contentflow-lib python infra/scripts/publish_foundry_agents.py 
 Expected output: `valid content-triage (...)`. Any invalid file is reported with its reason and the exit code is non-zero.
 
 ## 2. Publish the agent version
+
+Export the project endpoint in the shell first (the script does not read `.env` files):
+
+```bash
+export FOUNDRY_PROJECT_ENDPOINT="https://<account>.services.ai.azure.com/api/projects/<project>"
+```
+
+```powershell
+$env:FOUNDRY_PROJECT_ENDPOINT = "https://<account>.services.ai.azure.com/api/projects/<project>"
+```
+
+Then publish (bash shown; in PowerShell use `$env:FOUNDRY_PROJECT_ENDPOINT` and a backtick for line continuation):
 
 ```bash
 uv run --project contentflow-lib python infra/scripts/publish_foundry_agents.py \
@@ -57,12 +70,19 @@ Set the printed version as `agent_version` in `foundry_agent_config.yaml`. **Pin
 
 ## 4. Run the pipeline
 
+Save the snippet as a script and run it from the repository root with the library environment (for example `uv run --project contentflow-lib python run_triage.py`). The paths below are relative to the repository root.
+
 ```python
 import asyncio
 from pathlib import Path
 
+from dotenv import load_dotenv
+
 from contentflow.models import Content, ContentIdentifier
 from contentflow.pipeline import PipelineExecutor
+
+# Reads FOUNDRY_PROJECT_ENDPOINT from the samples .env file (or export it in the shell instead)
+load_dotenv("contentflow-lib/samples/.env")
 
 sample_dir = Path("contentflow-lib/samples/46-foundry-agent")
 catalog = Path("contentflow-lib/executor_catalog.yaml")

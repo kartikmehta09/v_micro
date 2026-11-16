@@ -2270,7 +2270,7 @@ executor_catalog:
       output_schema:
         type: object
         title: "Output Schema"
-        description: "Optional JSON schema the agent output must match. Non-conforming output is retried (Max Output Retries) and then fails the item; it is never stored"
+        description: "Optional JSON schema the agent output must match. Non-conforming output is retried (Max Output Retries) and then fails the item; it is never stored. Only local $ref references (starting with #) are allowed: remote or file schemas are never fetched"
         required: false
         default: null
         ui_component: "json"
