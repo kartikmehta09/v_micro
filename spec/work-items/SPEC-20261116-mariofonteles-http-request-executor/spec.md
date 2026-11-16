@@ -204,6 +204,10 @@ The step appears in the executor catalog with all its settings and defaults. Inv
 - New-executor rule: `continue_on_error: false` together with `fail_pipeline_on_error: false` is rejected at creation, because the error would otherwise be swallowed by the base class (FR-011, AC-22).
 - M1 and M8 refine how AC-21 and AC-26 are verified (inherited base-class log lines allowed; name search run by the conductor with a list kept outside the repository).
 
+### Conductor decision 2026-11-16 (before Run B; delegation DEC-20261116-mariofonteles-scenario-b-autonomous)
+
+- D-05 note: the default configuration must not log the worst-case warning. The executor's default `timeout_secs` (the per-item limit inherited from the parallel executor) is **720** seconds, in the executor and in the catalog entry, so that the default worst case (about 630 s: 4 requests of 30 s and 3 retry waits of 60 s, then 300 s of polling and one more 30 s request) fits the item time budget (715 s) (FR-018, AC-28). The warning is still logged when a configuration's worst case exceeds the budget.
+
 ## 9. Spec Change Requests
 
 None.

@@ -42,25 +42,25 @@ Setup: none (no new dependency; `yarl` comes with `aiohttp`).
 
 ### Phase 4 — Scenario 2: follow long-running operations (P1)
 
-- [ ] T009 [US2] [AC-09] [AC-10] [AC-11] [AC-12] [AC-13] [AC-27] Write the AC-09–AC-13 and AC-27 tests listed in plan §5 (including H1 `test_ac11_poll_retries_stop_at_polling_deadline`, the H2 parametrized cases of AC-12 and AC-27, M5 `test_ac09_poll_202_without_location_keeps_previous_location`, L2 encoded `sig`, and the polling cases of `test_edge_invalid_retry_after_falls_back`) in `<tests>` — verify: fail before T010
-- [ ] T010 [US2] [FR-008] [FR-009] [FR-010] [FR-017] Implement polling in `<exec>`: Location parsing with `yarl.URL(location, encoded=True)` and join (`invalid Location` on parse errors), scheme and allowed-host checks before any request, waits per D-12 capped to the polling deadline, polling deadline passed to `_send_with_retries` (H1), D-10 continuation rules, and the per-poll signed-Location rule (`_is_signed`, `_headers(False)`) — verify: `-k "ac09 or ac10 or ac11 or ac12 or ac13 or ac27 or invalid_retry_after"` passes
+- [x] T009 [US2] [AC-09] [AC-10] [AC-11] [AC-12] [AC-13] [AC-27] Write the AC-09–AC-13 and AC-27 tests listed in plan §5 (including H1 `test_ac11_poll_retries_stop_at_polling_deadline`, the H2 parametrized cases of AC-12 and AC-27, M5 `test_ac09_poll_202_without_location_keeps_previous_location`, L2 encoded `sig`, and the polling cases of `test_edge_invalid_retry_after_falls_back`) in `<tests>` — verify: fail before T010
+- [x] T010 [US2] [FR-008] [FR-009] [FR-010] [FR-017] Implement polling in `<exec>`: Location parsing with `yarl.URL(location, encoded=True)` and join (`invalid Location` on parse errors), scheme and allowed-host checks before any request, waits per D-12 capped to the polling deadline, polling deadline passed to `_send_with_retries` (H1), D-10 continuation rules, and the per-poll signed-Location rule (`_is_signed`, `_headers(False)`) — verify: `-k "ac09 or ac10 or ac11 or ac12 or ac13 or ac27 or invalid_retry_after"` passes
 
 **Checkpoint:** scenarios 1–3 pass.
 
 ### Phase 5 — Scenario 4: discoverability and documentation (P2)
 
-- [ ] T011 [P] [US4] [AC-24] [FR-015] Add the `http_request` entry after `cosmos_db_lookup` in `contentflow-lib/executor_catalog.yaml` (plan §4.2: every setting with type, title, description, default, options/min/max, `ui_component`; `ui_metadata`; descriptions state the whole-value `${ENV_VAR}` rule, that secret header values must be `${ENV_VAR}`, the Logic Apps SAS-vs-token note, and the idempotency note) and write `test_ac24_catalog_entry_registered` in `<tests>` — verify: `-k ac24` passes
-- [ ] T012 [P] [SUPPORT] [FR-015] Add `http_request` to the **Processing** row of the "Executor Types" table in `contentflow-lib/README.md` (one line) — verify: review
-- [ ] T013 [SUPPORT] [FR-015] Complete the class docstring in `<exec>` (settings, whole-value `${ENV_VAR}` rule, result record, polling and signed Locations, allowed hosts, retries, time budget, error behavior, logging rules, Logic Apps and idempotency notes, YAML example; generic use cases only) — verify: review against plan §4.2–4.4
+- [x] T011 [P] [US4] [AC-24] [FR-015] Add the `http_request` entry after `cosmos_db_lookup` in `contentflow-lib/executor_catalog.yaml` (plan §4.2: every setting with type, title, description, default, options/min/max, `ui_component`; `ui_metadata`; descriptions state the whole-value `${ENV_VAR}` rule, that secret header values must be `${ENV_VAR}`, the Logic Apps SAS-vs-token note, and the idempotency note) and write `test_ac24_catalog_entry_registered` in `<tests>` — verify: `-k ac24` passes
+- [x] T012 [P] [SUPPORT] [FR-015] Add `http_request` to the **Processing** row of the "Executor Types" table in `contentflow-lib/README.md` (one line) — verify: review
+- [x] T013 [SUPPORT] [FR-015] Complete the class docstring in `<exec>` (settings, whole-value `${ENV_VAR}` rule, result record, polling and signed Locations, allowed hosts, retries, time budget, error behavior, logging rules, Logic Apps and idempotency notes, YAML example; generic use cases only) — verify: review against plan §4.2–4.4
 
 ### Phase 6 — Cross-cutting checks
 
-- [ ] T014 [US1] [AC-21] [FR-012] [SC-002] Write `test_ac21_logs_and_results_contain_no_secrets` in `<tests>` (plan §5: `contentflow*` records only, all paths including signed polling); fix `<exec>` if it fails — verify: `-k ac21` passes
-- [ ] T015 [SUPPORT] [AC-25] [FR-016] [SC-005] Run the library suite — verify: `& <py> -m pytest tests -q` → 29 baseline + all new tests pass; only `tests/test_csv_extractor.py::test_tsv_delimiter` fails
-- [ ] T016 [SUPPORT] [AC-24] Load the catalog with the registry — verify: `& <py> -c "from contentflow.executors.executor_registry import ExecutorRegistry as R; r=R.load_default_catalog(); assert 'http_request' in r"` exits 0
-- [ ] T017 [SUPPORT] Secret scan of the change — verify: `rg -n -i "sig=|Bearer [A-Za-z0-9]" contentflow-lib` shows only synthetic test values
-- [ ] T018 [SUPPORT] [AC-26] Hand over to the conductor for the case-insensitive name search over the worktree (`rg -i` with the list kept outside the repository) — verify: conductor reports no match
-- [ ] T019 [SUPPORT] Fill the AC evidence table (§13) in `spec/work-items/SPEC-20261116-mariofonteles-http-request-executor/plan.md` — verify: every AC has a test, command, and result
+- [x] T014 [US1] [AC-21] [FR-012] [SC-002] Write `test_ac21_logs_and_results_contain_no_secrets` in `<tests>` (plan §5: `contentflow*` records only, all paths including signed polling); fix `<exec>` if it fails — verify: `-k ac21` passes
+- [x] T015 [SUPPORT] [AC-25] [FR-016] [SC-005] Run the library suite — verify: `& <py> -m pytest tests -q` → 29 baseline + all new tests pass; only `tests/test_csv_extractor.py::test_tsv_delimiter` fails
+- [x] T016 [SUPPORT] [AC-24] Load the catalog with the registry — verify: `& <py> -c "from contentflow.executors.executor_registry import ExecutorRegistry as R; r=R.load_default_catalog(); assert 'http_request' in r"` exits 0
+- [x] T017 [SUPPORT] Secret scan of the change — verify: `rg -n -i "sig=|Bearer [A-Za-z0-9]" contentflow-lib` shows only synthetic test values
+- [x] T018 [SUPPORT] [AC-26] Hand over to the conductor for the case-insensitive name search over the worktree (`rg -i` with the list kept outside the repository) — verify: conductor reports no match
+- [x] T019 [SUPPORT] Fill the AC evidence table (§13) in `spec/work-items/SPEC-20261116-mariofonteles-http-request-executor/plan.md` — verify: every AC has a test, command, and result
 
 ## Dependencies
 

@@ -42,7 +42,7 @@ Add a generic `http_request` executor to `contentflow-lib`: per-item HTTP call w
 | D-02 | Condition handling | Inherited from `BaseExecutor.handle_content` (items not meeting the condition are passed through before `process_input`) | `base.py` lines 297–330 |
 | D-03 | `${ENV_VAR}` | Whole-value only, like the base class: `get_setting` resolves top-level strings; the executor applies `self._resolve_setting_value` to each string value of `headers`, to `body_static` string values at any depth, and to `allowed_hosts` entries. After resolution, any configured string value that still contains `${` (whole or embedded) is a configuration error naming the setting (M9). The rule is documented in the docstring and catalog descriptions | `base.py` `_resolve_setting_value`; analysis M9 |
 | D-04 | Dict/list settings from the UI | Catalog declares `type: object` (`ui_component: json`) and `type: array`; the executor accepts a dict or a JSON string for object settings, and a list or comma-separated string for `allowed_hosts` | `executor_config.py` coerces `type: string` values with `str()` |
-| D-05 | Time limits | `ParallelExecutor` cancels an item after `timeout_secs` without a result record. The executor enforces its own budget (M2): `budget = max(1, timeout_secs - 5)` seconds from the item start; every request timeout and wait is capped to the budget left; when it runs out the item ends `failed` with `time budget exceeded after <n> s`. Default `timeout_secs` is 600. Init warning when the worst case exceeds the budget: `worst = (1 + max_retries) * timeout_seconds + max_retries * 60` for the initial request, plus `polling_timeout_seconds + timeout_seconds` when `async_polling` is true | `parallel_executor.py`; analysis M2 |
+| D-05 | Time limits | `ParallelExecutor` cancels an item after `timeout_secs` without a result record. The executor enforces its own budget (M2): `budget = max(1, timeout_secs - 5)` seconds from the item start; every request timeout and wait is capped to the budget left; when it runs out the item ends `failed` with `time budget exceeded after <n> s`. Default `timeout_secs` is 720 (conductor decision 2026-11-16, so the default worst case of about 630 s fits the 715 s budget and the default configuration logs no warning). Init warning when the worst case exceeds the budget: `worst = (1 + max_retries) * timeout_seconds + max_retries * 60` for the initial request, plus `polling_timeout_seconds + timeout_seconds` when `async_polling` is true | `parallel_executor.py`; analysis M2 |
 | D-06 | Resource lifetime and batch completion | Session and credential are created per `process_input` call and held in a `contextvars.ContextVar` set with a token and reset in `finally` (L4). `process_input` runs every item through `_process_content_item_internal` under its own `asyncio.Semaphore(max_concurrent)` with `asyncio.gather(..., return_exceptions=True)`, so all items finish before the session and credential are closed; then it raises the first exception, if any (M3). A direct `process_content_item` call outside `process_input` opens and closes its own resources | Integration repository plan SPEC-20261110 §4.3 rev. 2; analysis M3, L4 |
 | D-07 | Connector or not | See the deviations table | Constitution III; analysis L1 |
 | D-08 | Credential and token | `azure.identity.aio.DefaultAzureCredential()` (brief), imported at module level so tests patch `contentflow.executors.http_request_executor.DefaultAzureCredential`; honors `AZURE_CLIENT_ID`. Token cached per batch and refreshed when `expires_on - self._wall_clock() < 300` (L3) | Brief; azure-identity; analysis L3 |
@@ -95,7 +95,7 @@ Result record: `{"status": "succeeded" | "failed", "http_status": int | None, "b
 | `response_path` | string | `""` | Dotted path into a JSON response; applied to succeeded responses only |
 | `continue_on_error` | boolean | `true` | `false` requires `fail_pipeline_on_error: true` (D-17) |
 | `max_concurrent` | integer | `5` | Inherited |
-| `timeout_secs` | integer | `600` | Inherited per-item limit; the item budget is `timeout_secs - 5` (D-05) |
+| `timeout_secs` | integer | `720` | Inherited per-item limit (default raised from 600, conductor decision 2026-11-16); the item budget is `timeout_secs - 5` (D-05) |
 
 `ui_metadata`: icon `globe`, short and long descriptions (generic: "call an Azure Logic App or an Azure REST API"); descriptions also state the whole-value `${ENV_VAR}` rule, the Logic Apps SAS-vs-token note, and the idempotency note.
 
@@ -189,6 +189,7 @@ See [tasks.md](tasks.md).
 |---|---|---|---|---|
 | 1 | Confirm the derived defaults (spec §8) | Accept / change | Accept | Accepted as written — conductor, 2026-11-16 (R1) |
 | 2 | Live test against a Logic App with Entra auth and an Azure management async operation | A) after implementation in a test subscription; B) none | A | — (owner) |
+| 3 | Default `timeout_secs` and the worst-case warning (D-05) | A) keep 600 and accept a warning for the default configuration; B) default 720 so the default worst case (about 630 s) fits the budget | B | Decided B — conductor, 2026-11-16 (spec §8); executor and catalog default 720, warning test uses a non-default configuration |
 
 ## 9. Mutations requiring authorization
 
@@ -218,11 +219,14 @@ None. The amendment (FR-017, AC-27) and the analysis resolutions (FR-018, AC-28,
 
 ## 13. AC evidence (filled at verification)
 
-Run A (T001–T008), 2026-11-16. Commands run from `contentflow-lib` with `$env:PYTHONPATH='.'`; `<py>` is the shared venv interpreter. Test file: `tests/test_http_request_executor.py` (85 tests, local aiohttp `TestServer` on `127.0.0.1`, fake credential, fake clock; no real endpoint).
+Run A (T001–T008) and Run B (T009–T019), 2026-11-16. Commands run from `contentflow-lib` with `$env:PYTHONPATH='.'`; `<py>` is the shared venv interpreter. Test file: `tests/test_http_request_executor.py` (125 tests, local aiohttp `TestServer` on `127.0.0.1`, fake credential, fake clock; no real endpoint).
 
-- Targeted: `& <py> -m pytest tests/test_http_request_executor.py -q` → 85 passed, exit 0.
-- T005 filter (`-k "ac01 or … or ac08 or ac20 or ac22 or ac23 or item_without_data"`) → 54 passed; T007 filter (`-k "ac14 or … or ac19 or ac28 or edge"`) → 31 passed.
-- Library suite: `& <py> -m pytest tests -q` → 114 passed, 1 failed (`tests/test_csv_extractor.py::test_tsv_delimiter`, known upstream failure; baseline was 29 passed, 1 failed).
+- Targeted (final): `& <py> -m pytest tests/test_http_request_executor.py -q` → 125 passed, exit 0.
+- Filters: T010 `-k "ac09 or ac10 or ac11 or ac12 or ac13 or ac27 or invalid_retry_after"` → 39 passed; `-k ac24` → 3 passed; `-k ac21` → 1 passed; `-k ac28` → 5 passed.
+- Library suite (final, T015): `& <py> -m pytest tests -q` → 154 passed, 1 failed (`tests/test_csv_extractor.py::test_tsv_delimiter`, known upstream failure; baseline was 29 passed, 1 failed). End of Run A: 114 passed, 1 failed.
+- Catalog (T016): `& <py> -c "from contentflow.executors.executor_registry import ExecutorRegistry as R; r=R.load_default_catalog(); assert 'http_request' in r; print(len(r))"` → prints 38, exit 0.
+- Secret scan (T017): `rg -n -i "sig=|Bearer [A-Za-z0-9]" contentflow-lib` → only synthetic test values (`sig=abc`, `sig=def`, `sig=secret-sig-value`) and documentation prose; no real value.
+- Mutation checks (not committed): breaking each of redirects, the batch wait, the signed-poll rule, the host check, the polling wait cap, and an address in a log line made the matching tests fail; the code was restored each time.
 
 | AC | Test | Command | Result |
 |---|---|---|---|
@@ -234,7 +238,11 @@ Run A (T001–T008), 2026-11-16. Commands run from `contentflow-lib` with `$env:
 | AC-06 | `test_ac06_json_2xx_response_stored`, `test_ac06_custom_output_field_and_only_that_field_written`, `test_ac06_items_processed_concurrently_up_to_max_concurrent` | targeted `-k ac06` | Pass |
 | AC-07 | `test_ac07_text_and_empty_responses_stored` | targeted `-k ac07` | Pass |
 | AC-08 | `test_ac08_response_path_extracts_value`, `test_ac08_response_path_missing_gives_failed_result` (4 cases) | targeted `-k ac08` | Pass |
-| AC-09 – AC-13 | Run B (T009, T010) | — | Pending (Run B) |
+| AC-09 | `test_ac09_202_location_polled_until_200_honoring_retry_after`, `test_ac09_relative_location_resolved`, `test_ac09_poll_202_without_location_keeps_previous_location`, `test_ac09_relative_previous_location_kept_unchanged_when_poll_has_no_location`, `test_ac09_retry_after_http_date`, `test_ac09_response_path_applies_to_final_poll_answer`, `test_ac09_final_non_success_poll_answer_gives_failed_result` (404, 302) | targeted `-k ac09` | Pass |
+| AC-10 | `test_ac10_poll_interval_used_without_retry_after`, `test_edge_invalid_retry_after_falls_back_polling` (5 cases), `test_edge_invalid_retry_after_falls_back` (6 cases, retry path) | targeted `-k "ac10 or invalid_retry_after"` | Pass |
+| AC-11 | `test_ac11_polling_timeout_gives_failed_result`, `test_ac11_retry_after_beyond_polling_limit_times_out`, `test_ac11_poll_retries_stop_at_polling_deadline` | targeted `-k ac11` | Pass |
+| AC-12 | `test_ac12_location_rejected_without_request` (5 cases: host not allowed, scheme-relative other host, `http` to a non-loopback allowed host, other scheme, unparsable), `test_ac12_new_location_while_polling_is_checked`, `test_ac12_location_on_allowed_host_is_polled` | targeted `-k ac12` | Pass |
+| AC-13 | `test_ac13_202_without_polling_is_succeeded` (polling disabled; initial 202 without Location) | targeted `-k ac13` | Pass |
 | AC-14 | `test_ac14_redirect_not_followed` | targeted `-k ac14` | Pass |
 | AC-15 | `test_ac15_429_and_5xx_retried_then_succeeded`, `test_ac15_retry_after_http_date_honored_for_retry`, `test_ac15_retry_after_capped_at_sixty_seconds`, `test_edge_invalid_retry_after_falls_back` (6 cases: 429 path), `test_edge_5xx_retries_exhausted_keeps_last_status`, `test_edge_max_retries_zero_sends_one_request` | targeted `-k "ac15 or edge"` | Pass |
 | AC-16 | `test_ac16_network_error_retried_then_succeeded` (3 cases), `test_ac16_network_error_exhausted_gives_failed_result`, `test_ac16_other_client_error_not_retried`, `test_edge_token_failure_gives_failed_result` | targeted `-k "ac16 or edge"` | Pass |
@@ -242,11 +250,11 @@ Run A (T001–T008), 2026-11-16. Commands run from `contentflow-lib` with `$env:
 | AC-18 | `test_ac18_continue_on_error_writes_failed_result_and_batch_continues`, `test_edge_unexpected_error_reports_type_only` | targeted `-k "ac18 or edge"` | Pass |
 | AC-19 | `test_ac19_without_continue_on_error_raises` | targeted `-k ac19` | Pass |
 | AC-20 | `test_ac20_condition_not_met_passes_item_unchanged` | targeted `-k ac20` | Pass |
-| AC-21 | `test_ac21_logs_and_results_contain_no_secrets` is T014 (Run B); a throwaway check of the Run A paths (success, retry, failure, network error, token failure, raise mode, debug logging) found none of the synthetic token, header, body, path, or query values in `contentflow*` log records | — | Pending (Run B); Run A paths checked ad hoc |
-| AC-22 | `test_ac22_invalid_configuration_rejected` (24 cases), `test_ac22_valid_configurations_accepted` (9 cases) | targeted `-k ac22` | Pass |
+| AC-21 | `test_ac21_logs_and_results_contain_no_secrets` (success, retry, polling, signed polling, polling timeout, rejected Location, failed answer, network error, token failure, unexpected error, raising mode; DEBUG logs of `contentflow*` loggers and every result error checked for the synthetic token, header value, body value, path segment, query value, and `sig` value) | targeted `-k ac21` | Pass |
+| AC-22 | `test_ac22_invalid_configuration_rejected` (25 cases, including an address with credentials), `test_ac22_valid_configurations_accepted` (9 cases) | targeted `-k ac22` | Pass |
 | AC-23 | `test_ac23_resources_released_after_run`, `test_ac23_failing_batch_waits_for_in_flight_item_then_raises`, `test_ac23_resources_closed_when_every_item_fails_fast`, `test_ac23_concurrent_batches_use_separate_resources`, `test_edge_direct_process_content_item_opens_and_closes_own_resources`, `test_edge_empty_batch_returns_empty_list_without_opening_resources` | targeted `-k "ac23 or edge"` | Pass |
-| AC-24 | Run B (T011, T016) | — | Pending (Run B) |
-| AC-25 | Full library suite | `& <py> -m pytest tests -q` | Run A: 114 passed, 1 known failure (unchanged baseline failure); final run at T015 |
+| AC-24 | `test_ac24_catalog_entry_registered` (entry listed, class loadable, every setting of the spec with its default, options, ranges, descriptions), `test_ac24_catalog_defaults_create_the_executor_without_warning`, `test_ac24_catalog_requires_the_url`; catalog command prints 38 | targeted `-k ac24`; T016 command | Pass |
+| AC-25 | Full library suite | `& <py> -m pytest tests -q` | Pass: 154 passed, 1 known failure (`test_tsv_delimiter`, same as the baseline) |
 | AC-26 | Conductor's name search (T018) | — | Pending (conductor) |
-| AC-27 | Run B (T009, T010) | — | Pending (Run B) |
-| AC-28 | `test_ac28_item_time_budget_gives_failed_result` (503 retry variant), `test_ac28_budget_caps_every_wait_to_time_left`, `test_ac28_worst_case_warning_logged`; the 202-polling variant belongs to Run B | targeted `-k ac28` | Pass for the retry path; polling variant pending (Run B) |
+| AC-27 | `test_ac27_signed_location_polled_without_authorization` (4 cases: `managed_identity` with `sig`, `SIG`, an encoded signature requested with its exact raw query, `none` with a static `Authorization` header), `test_ac27_signed_location_followed_by_poll_answer_failure`, `test_ac27_initial_url_with_sig_keeps_authentication`, `test_ac27_signed_then_unsigned_location_gets_token_again` | targeted `-k ac27` | Pass |
+| AC-28 | `test_ac28_item_time_budget_gives_failed_result` (503 retries), `test_ac28_item_time_budget_during_polling_gives_failed_result` (202 polling), `test_ac28_budget_caps_every_wait_to_time_left`, `test_ac28_worst_case_warning_logged`, `test_ac28_default_configuration_logs_no_worst_case_warning` | targeted `-k ac28` | Pass |

@@ -36,7 +36,7 @@ LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 ALLOWED_METHODS = ("POST", "GET", "PUT", "PATCH", "DELETE")
 AUTH_TYPES = ("none", "managed_identity")
 
-DEFAULT_ITEM_TIMEOUT_SECS = 600
+DEFAULT_ITEM_TIMEOUT_SECS = 720
 ITEM_BUDGET_MARGIN_SECS = 5  # the item budget is kept this far below the item timeout
 MIN_WAIT_SECS = 1  # no retry or poll wait is shorter than this, unless a deadline cuts it
 MAX_RETRY_WAIT_SECS = 60
@@ -84,6 +84,14 @@ class _TokenError(Exception):
         self.type_name = type_name
 
 
+class _LocationRejected(Exception):
+    """Internal: a status address must not be called; ``message`` is the result error."""
+
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.message = message
+
+
 @dataclass
 class _Response:
     """What `_send_once` returns for one HTTP answer."""
@@ -126,37 +134,132 @@ class HttpRequestExecutor(ParallelExecutor):
     """
     Call an HTTP endpoint for every content item and store the response.
 
-    For each item the executor builds a JSON body and query parameters from the
-    item's data, sends one request (with a bearer token for the ContentFlow identity
-    unless authentication is ``none``), retries transient failures, and writes
-    ``{status, http_status, body, error, elapsed_ms}`` to ``content.data[output_field]``.
+    Typical targets are an Azure Logic App with a Request trigger, an Azure management
+    operation, or any other JSON-over-HTTPS service. For each item the executor builds a JSON
+    body and query parameters from the item's data, sends one request, retries transient
+    failures, follows long-running (202 + Location) operations, and writes the outcome to
+    ``content.data[output_field]``. The address always comes from the settings, never from
+    item content.
 
-    Configuration (settings dict; values written as a whole ``${ENV_VAR}`` are resolved
-    from the environment, embedded placeholders are rejected):
-        - url (str): Endpoint address. Required. ``https``, or ``http`` for loopback hosts.
-        - method (str): POST (default), GET, PUT, PATCH, or DELETE.
-        - headers (dict): Static headers; secret values must be given as ``${ENV_VAR}``.
-        - auth_type (str): ``managed_identity`` (default) or ``none``.
-        - token_scope (str): Entra scope, ending in ``/.default``; required for
-          ``managed_identity``.
-        - body_mapping (dict): Body key -> dotted path in ``content.data``.
-        - body_static (dict): Static body values merged into the body.
-        - include_missing_as_null (bool): Send missing mapped fields as null (default false).
-        - query_mapping (dict): Query parameter -> dotted path in ``content.data``.
-        - timeout_seconds (int): Timeout of one request (default 30).
-        - max_retries (int): Retries for connection errors, timeouts, 429, and 5xx
-          (default 3, at most 10); ``retry_backoff_seconds`` (default 1) and
-          ``retry_backoff_factor`` (default 2) shape the waits; ``Retry-After`` is honored.
-        - output_field (str): Result field in ``content.data`` (default ``http_response``).
-        - response_path (str): Dotted path of the value to store from a JSON response.
-        - continue_on_error (bool): Write a failed result and continue (default true);
-          false raises and requires ``fail_pipeline_on_error: true``.
-        - max_concurrent (int): Items processed concurrently (default 5).
-        - timeout_secs (int): Per-item limit of the pipeline (default 600); the step
-          stops itself five seconds earlier with a failed result.
+    Environment variables:
+        A setting value written as a *whole* ``${ENV_VAR}`` is replaced by the value of that
+        environment variable (for ``url``, ``headers`` values, ``body_static`` string values at
+        any depth, and ``allowed_hosts`` entries). Placeholders embedded in a longer string are
+        not resolved: any value that still contains ``${`` after resolution is rejected when the
+        step is created, with a message that names the setting but not the value. Give the
+        address and every secret header value as a whole ``${ENV_VAR}``.
 
-    Redirects are never followed. Logs never contain tokens, header values, bodies,
-    or the address path and query.
+    Configuration (settings dict):
+        Request:
+            - url (str): Endpoint address. Required. ``https``, or ``http`` only for the
+              loopback hosts ``localhost``, ``127.0.0.1``, and ``::1``; must not contain
+              credentials.
+            - method (str): ``POST`` (default), ``GET``, ``PUT``, ``PATCH``, or ``DELETE``.
+            - headers (dict): Static headers (name -> value). Never logged. An ``Authorization``
+              header is not allowed with ``managed_identity``.
+            - body_mapping (dict): JSON body key -> dotted path in ``content.data``. A missing
+              field is omitted unless ``include_missing_as_null`` is true. A mapped field whose
+              value is ``null`` counts as missing.
+            - body_static (dict): Fixed values merged into the body; a key must not also be in
+              ``body_mapping``. No body is sent when both are empty.
+            - include_missing_as_null (bool): Send missing mapped fields as ``null``
+              (default false).
+            - query_mapping (dict): Query parameter -> dotted path in ``content.data``. Values are
+              URL-encoded and added to the parameters already in ``url``; missing fields are
+              omitted; lists and dicts are sent as compact JSON.
+
+        Authentication:
+            - auth_type (str): ``managed_identity`` (default) sends ``Authorization: Bearer`` with
+              a Microsoft Entra token requested from the default Azure credential (honors
+              ``AZURE_CLIENT_ID``); ``none`` sends no authorization.
+            - token_scope (str): Scope of the token, ending in ``/.default``; required for
+              ``managed_identity``. The token is cached for the batch and refreshed shortly
+              before it expires.
+
+        Long-running operations:
+            - async_polling (bool): Follow 202 answers (default true).
+            - poll_interval_seconds (int): Wait between polls without a valid ``Retry-After``
+              (default 5).
+            - polling_timeout_seconds (int): Longest time spent polling one item (default 300).
+            - allowed_hosts (list or comma-separated str): Extra bare host names (no scheme,
+              port, or path) that status addresses may use; the host of ``url`` is always allowed.
+
+        Reliability:
+            - timeout_seconds (int): Timeout of one request (default 30).
+            - max_retries (int): Retries (default 3, at most 10) for connection errors, response
+              payload errors, request timeouts, ``429``, and ``5xx``; every other answer or error
+              is final. ``retry_backoff_seconds`` (default 1) and ``retry_backoff_factor``
+              (default 2) set the waits; a valid ``Retry-After`` replaces the backoff.
+
+        Output and errors:
+            - output_field (str): Field that receives the result (default ``http_response``).
+            - response_path (str): Dotted path of the value to store as ``body`` from a JSON
+              response; a missing path (or a non-JSON response) gives a failed result.
+            - continue_on_error (bool): Write a failed result and go on (default true). When
+              false, the failed result is written and the step raises ``HttpRequestError`` for the
+              item once every other item of the batch has finished; this requires
+              ``fail_pipeline_on_error: true``.
+            - max_concurrent (int): Items processed at the same time (default 5).
+            - timeout_secs (int): The pipeline's limit per item (default 720). The step enforces
+              its own budget of ``timeout_secs - 5`` seconds and ends the item as failed
+              (``time budget exceeded``) before that limit can cancel it. A warning is logged when
+              the worst case of the retry and polling settings exceeds the budget.
+            - condition (str): Items that do not meet it pass through unchanged and no request is
+              sent. ``enabled``, ``fail_pipeline_on_error``, and ``debug_mode`` are inherited.
+
+    Result record (``content.data[output_field]``):
+        ``{"status": "succeeded" | "failed", "http_status": int | None, "body": Any,
+        "error": str | None, "elapsed_ms": int}``. A ``2xx`` answer is ``succeeded`` (a ``202``
+        that is not polled counts as ``2xx``); anything else is ``failed`` and keeps the last HTTP
+        status and response body. ``body`` is parsed JSON, text, the ``response_path`` value, or
+        ``null`` for an empty body. ``elapsed_ms`` covers the whole call including retries and
+        polling. Errors are short fixed messages (for example ``HTTP 503``,
+        ``network error (ClientConnectorError) after 4 attempts``, ``polling timed out after
+        300 s``, ``time budget exceeded after 715 s``); they never contain addresses, header
+        values, tokens, or bodies, and unexpected errors report the exception type only.
+
+    Polling (202 + Location):
+        When the first answer is ``202`` with a ``Location`` header and ``async_polling`` is true,
+        the executor polls that address with ``GET`` and the same authentication, waiting for the
+        valid ``Retry-After`` of the previous answer or else ``poll_interval_seconds``, until a
+        non-202 answer (the final result), or ``polling_timeout_seconds`` (failed,
+        ``http_status`` 202), or the item budget. A 202 poll answer with a new ``Location``
+        switches to that address; one without a ``Location`` keeps polling the current address.
+        A first ``202`` without a ``Location``, or with polling disabled, is a ``succeeded`` result
+        with ``http_status`` 202. Retries use the same policy while polling, with every wait
+        capped to the polling time left.
+
+    Status addresses and redirects:
+        A ``Location`` (absolute, relative, or scheme-relative) is resolved against the address
+        that returned it and called only when its scheme is ``https`` (``http`` for loopback
+        hosts) and its host is allowed. Otherwise the result is ``failed`` without any request
+        (``Location host '<host>' is not allowed``, ``Location scheme not allowed``, or
+        ``invalid Location``). HTTP redirects (``3xx``) are never followed; they give a failed
+        result.
+
+    Signed status addresses (Logic Apps):
+        A ``Location`` whose query has a ``sig`` parameter (any letter case) is polled with its
+        query exactly as received and without any ``Authorization`` header (no bearer token, no
+        static ``Authorization`` header); other static headers are still sent. The rule is decided
+        for each poll request from that request's own ``Location``, and applies to polling only.
+        A Logic App Request trigger rejects calls that combine a shared access signature and an
+        OAuth token: when calling it with ``managed_identity``, use the trigger address without
+        the ``sp``, ``sv``, and ``sig`` parameters.
+
+    Logging and security:
+        Logs (logger ``contentflow.executors.http_request_executor``) record only the executor
+        id, method, host, status or exception type, attempt, wait, and elapsed time. They never
+        contain tokens, header values, request or response bodies, or the address path and query
+        (including ``sig``). Item processing never writes tokens, header values, or addresses to
+        results. The HTTP session and the credential are created for each batch, closed after
+        every item has finished, and never shared between batches.
+
+    Idempotency:
+        A retry sends the request again. For a ``POST`` that starts work (for example a workflow
+        run), add an idempotency key to the body: a field that is already in ``content.data``
+        (``body_mapping: {"request_id": "document.id"}``; mappings read ``content.data`` only,
+        not ``content.id``) or a static key, or set ``max_retries: 0`` when the endpoint is not
+        idempotent.
 
     Example workflow YAML:
         ```yaml
@@ -165,9 +268,17 @@ class HttpRequestExecutor(ParallelExecutor):
           settings:
             url: "${WORKFLOW_URL}"
             token_scope: "https://management.azure.com/.default"
+            headers:
+              X-Correlation-Source: "contentflow"
             body_mapping:
               subject: "document.title"
+              request_id: "document.id"
+            body_static:
+              environment: "${TARGET_ENVIRONMENT}"
             output_field: "workflow_result"
+            response_path: "outputs.summary"
+            polling_timeout_seconds: 300
+            max_retries: 2
         ```
     """
 
@@ -347,6 +458,8 @@ class HttpRequestExecutor(ParallelExecutor):
             raise self._invalid("url", "is not a valid address") from None
         if not url.is_absolute() or url.scheme not in ("http", "https") or not url.host:
             raise self._invalid("url", "must be an absolute http(s) address")
+        if url.user is not None or url.password is not None:
+            raise self._invalid("url", "must not contain credentials (use headers or managed_identity)")
         host = url.host.lower()
         if url.scheme == "http" and host not in LOOPBACK_HOSTS:
             raise self._invalid("url", "must use https (http is allowed only for loopback hosts)")
@@ -711,20 +824,126 @@ class HttpRequestExecutor(ParallelExecutor):
     ) -> _Outcome:
         """Send the item's request and turn the answer into the item outcome.
 
-        The initial request uses the item budget as its deadline; the answer of a 202 that
-        carries a status address is where asynchronous polling takes over.
+        The initial request uses the item budget as its deadline. A 202 answer that carries a
+        status address starts polling (when enabled); any other answer is final.
         """
         try:
             response = await self._send_with_retries(self.method, url, body, True, budget_deadline)
         except _CallFailed as failure:
             return _Outcome("failed", failure.http_status, failure.body, failure.error)
         except _DeadlineReached as reached:
-            return self._budget_outcome(start, reached)
+            return self._budget_outcome(start, reached.http_status, reached.body)
+        if response.status == 202 and self.async_polling and response.location:
+            return await self._poll(url, response, start, budget_deadline)
         return self._outcome_from_response(response)
 
-    def _budget_outcome(self, start: float, reached: _DeadlineReached) -> _Outcome:
+    def _budget_outcome(self, start: float, http_status: Optional[int], body: Any) -> _Outcome:
         elapsed = max(0, round(self._monotonic() - start))
-        return _Outcome("failed", reached.http_status, reached.body, f"time budget exceeded after {elapsed} s")
+        return _Outcome("failed", http_status, body, f"time budget exceeded after {elapsed} s")
+
+    # ------------------------------------------------------------------
+    # Asynchronous polling (202 + Location)
+    # ------------------------------------------------------------------
+
+    async def _poll(self, request_url: URL, accepted: _Response, start: float, budget_deadline: float) -> _Outcome:
+        """Poll the status address of a 202 answer with GET until a final answer or a deadline.
+
+        Each wait is the valid ``Retry-After`` of the latest 202 answer, else the poll interval,
+        capped to the time left. Every request is capped to the same deadline: the polling limit,
+        or the item budget when that ends first. A 202 answer with a Location replaces the status
+        address; a 202 without one keeps polling the current address.
+        """
+        polling_started = self._monotonic()
+        polling_limit = polling_started + self.polling_timeout_seconds
+        deadline = min(polling_limit, budget_deadline)
+
+        try:
+            target = self._resolve_location(request_url, accepted.location)
+        except _LocationRejected as rejected:
+            return _Outcome("failed", 202, accepted.body, rejected.message)
+        logger.info(f"{self.id}: {self.method} {request_url.host} -> 202; polling a status address on {target.host}")
+
+        last = accepted
+        poll_count = 0
+        while True:
+            wait = self._parse_retry_after(last.retry_after) or self.poll_interval_seconds
+            wait = min(wait, deadline - self._monotonic())
+            if self.debug_mode:
+                logger.debug(f"{self.id}: poll {poll_count + 1} on {target.host} after a wait of {max(wait, 0):.1f} s")
+            if wait > 0:
+                await self._sleep(wait)
+            if self._monotonic() >= deadline:
+                return self._polling_deadline_outcome(start, polling_started, polling_limit, budget_deadline, last)
+
+            signed = self._is_signed(target)
+            if signed:
+                logger.info(f"{self.id}: polling {target.host} without authorization (signed status URL)")
+            try:
+                response = await self._send_with_retries("GET", target, None, not signed, deadline)
+            except _CallFailed as failure:
+                return _Outcome("failed", failure.http_status, failure.body, failure.error)
+            except _DeadlineReached as reached:
+                return self._polling_deadline_outcome(
+                    start, polling_started, polling_limit, budget_deadline, last, reached
+                )
+            poll_count += 1
+
+            if response.status != 202:
+                elapsed = max(0, round(self._monotonic() - polling_started))
+                logger.info(
+                    f"{self.id}: polling {target.host} finished with HTTP {response.status} "
+                    f"after {poll_count} poll(s) and {elapsed} s"
+                )
+                return self._outcome_from_response(response)
+
+            last = response
+            if response.location:
+                try:
+                    target = self._resolve_location(target, response.location)
+                except _LocationRejected as rejected:
+                    return _Outcome("failed", 202, response.body, rejected.message)
+
+    def _polling_deadline_outcome(
+        self,
+        start: float,
+        polling_started: float,
+        polling_limit: float,
+        budget_deadline: float,
+        last: _Response,
+        reached: Optional[_DeadlineReached] = None,
+    ) -> _Outcome:
+        """The result when polling ran out of time: the item budget if it ended first, else the polling limit."""
+        if budget_deadline < polling_limit:
+            if reached is not None and reached.http_status is not None:
+                return self._budget_outcome(start, reached.http_status, reached.body)
+            return self._budget_outcome(start, last.status, last.body)
+        elapsed = max(0, round(self._monotonic() - polling_started))
+        return _Outcome("failed", 202, last.body, f"polling timed out after {elapsed} s")
+
+    def _resolve_location(self, base: URL, location: str) -> URL:
+        """Resolve a Location against the address that returned it and check that it may be called.
+
+        The received encoding is kept (signatures are never re-encoded). Raises `_LocationRejected`
+        with an error that names at most the host, never the address path or query.
+        """
+        try:
+            target = base.join(URL(location.strip(), encoded=True))
+        except (ValueError, TypeError):
+            raise _LocationRejected("invalid Location") from None
+        host = (target.host or "").lower()
+        scheme = (target.scheme or "").lower()
+        if not host or not scheme or target.user is not None or target.password is not None:
+            raise _LocationRejected("invalid Location")
+        if host not in self._allowed_hosts:
+            raise _LocationRejected(f"Location host '{host}' is not allowed")
+        if scheme != "https" and not (scheme == "http" and host in LOOPBACK_HOSTS):
+            raise _LocationRejected("Location scheme not allowed")
+        return target
+
+    @staticmethod
+    def _is_signed(url: URL) -> bool:
+        """True when the query has a ``sig`` parameter (shared access signature), in any letter case."""
+        return any(name.lower() == "sig" for name in url.query)
 
     def _outcome_from_response(self, response: _Response) -> _Outcome:
         status = response.status

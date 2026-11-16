@@ -248,6 +248,7 @@ INVALID_CONFIGS = [
     ("missing_url", {"url": ""}, "url", []),
     ("http_non_loopback", {"url": f"http://secret-host.example.test/p?t={_SECRET}"}, "url", [_SECRET, "secret-host"]),
     ("relative_url", {"url": f"/relative/{_SECRET}"}, "url", [_SECRET]),
+    ("url_with_credentials", {"url": f"https://user:{_SECRET}@example.test/x"}, "url", [_SECRET]),
     ("unsupported_method", {"method": f"TRACE{_SECRET}"}, "method", [_SECRET]),
     ("unsupported_auth", {"auth_type": f"basic{_SECRET}"}, "auth_type", [_SECRET]),
     ("managed_identity_without_scope", {"token_scope": ""}, "token_scope", []),
@@ -981,3 +982,585 @@ async def test_edge_empty_batch_returns_empty_list_without_opening_resources(fak
 
     assert await _run(executor, []) == []
     fake_credential.factory.assert_not_called()
+
+
+def test_ac28_default_configuration_logs_no_worst_case_warning(caplog):
+    """Conductor decision: the default item timeout (720 s) fits the default worst case (about 630 s)."""
+    with caplog.at_level(logging.WARNING, logger="contentflow.executors.http_request_executor"):
+        executor = HttpRequestExecutor(id="http_test", settings=_settings())
+    assert executor.timeout_secs == 720
+    assert not [r for r in caplog.records if r.name == "contentflow.executors.http_request_executor"]
+
+
+# ---------------------------------------------------------------------------
+# Scenario 2 — follow long-running operations (T009)
+# ---------------------------------------------------------------------------
+
+def _accepted(endpoint: LocalEndpoint, location: str = "/status/1", **headers) -> Reply:
+    """A 202 answer whose Location is the absolute address of a path on the local endpoint."""
+    return Reply(202, headers={"Location": endpoint.url(location), **headers})
+
+
+async def test_ac09_202_location_polled_until_200_honoring_retry_after(local_endpoint, fake_credential, fake_time):
+    local_endpoint.script("/run", _accepted(local_endpoint, "/status/1", **{"Retry-After": "2"}))
+    local_endpoint.script(
+        "/status/1",
+        Reply(202, headers={"Retry-After": "1"}),
+        Reply(200, json_body={"result": "done"}),
+    )
+    executor = _make_executor(fake_time, url=local_endpoint.url("/run"), body_mapping={"a": "a"})
+    content = _make_content({"a": 1})
+
+    await _run(executor, content)
+
+    assert [(r.method, r.path) for r in local_endpoint.requests] == [
+        ("POST", "/run"), ("GET", "/status/1"), ("GET", "/status/1"),
+    ]
+    for poll in local_endpoint.requests[1:]:
+        assert poll.headers["authorization"] == f"Bearer {TOKEN}"  # same authentication
+        assert poll.raw_body == b""
+    assert fake_time.sleeps == [2, 1]
+    record = _record(content)
+    assert (record["status"], record["http_status"], record["body"], record["error"]) == (
+        "succeeded", 200, {"result": "done"}, None,
+    )
+    assert fake_credential.scopes == [(SCOPE,)]
+
+
+async def test_ac09_relative_location_resolved(local_endpoint, fake_credential, fake_time):
+    local_endpoint.script("/api/run", Reply(202, headers={"Location": "../status/7?x=1"}))
+    local_endpoint.script("/status/7", Reply(200, json_body={"ok": 1}))
+    executor = _make_executor(fake_time, url=local_endpoint.url("/api/run"))
+    content = _make_content({})
+
+    await _run(executor, content)
+
+    assert local_endpoint.paths() == ["/api/run", "/status/7"]
+    assert local_endpoint.requests[1].raw_query == "x=1"
+    assert _record(content)["status"] == "succeeded"
+
+
+async def test_ac09_poll_202_without_location_keeps_previous_location(local_endpoint, fake_credential, fake_time):
+    local_endpoint.script("/run", _accepted(local_endpoint, "/status/1"))
+    local_endpoint.script("/status/1", _accepted(local_endpoint, "/status/2"))
+    local_endpoint.script("/status/2", Reply(202), Reply(200, json_body={"final": True}))
+    executor = _make_executor(fake_time, url=local_endpoint.url("/run"))
+    content = _make_content({})
+
+    await _run(executor, content)
+
+    assert local_endpoint.paths() == ["/run", "/status/1", "/status/2", "/status/2"]
+    record = _record(content)
+    assert (record["status"], record["body"]) == ("succeeded", {"final": True})
+
+
+async def test_ac09_relative_previous_location_kept_unchanged_when_poll_has_no_location(
+    local_endpoint, fake_credential, fake_time
+):
+    local_endpoint.script("/api/run", Reply(202, headers={"Location": "status/9"}))
+    local_endpoint.script("/api/status/9", Reply(202), Reply(202), Reply(200, json_body={"ok": 1}))
+    executor = _make_executor(fake_time, url=local_endpoint.url("/api/run"))
+
+    await _run(executor, _make_content({}))
+
+    assert local_endpoint.paths() == ["/api/run"] + ["/api/status/9"] * 3
+
+
+async def test_ac09_retry_after_http_date(local_endpoint, fake_credential, fake_time):
+    when = email.utils.formatdate(fake_time.wall + 5, usegmt=True)
+    local_endpoint.script("/run", _accepted(local_endpoint, "/status/1", **{"Retry-After": when}))
+    local_endpoint.script("/status/1", Reply(200, json_body={"ok": 1}))
+    executor = _make_executor(fake_time, url=local_endpoint.url("/run"))
+
+    await _run(executor, _make_content({}))
+
+    assert fake_time.sleeps == [5]
+
+
+async def test_ac09_response_path_applies_to_final_poll_answer(local_endpoint, fake_credential, fake_time):
+    local_endpoint.script("/run", _accepted(local_endpoint, "/status/1"))
+    local_endpoint.script("/status/1", Reply(200, json_body={"outer": {"inner": "value"}}))
+    executor = _make_executor(fake_time, url=local_endpoint.url("/run"), response_path="outer.inner")
+    content = _make_content({})
+
+    await _run(executor, content)
+
+    assert _record(content)["body"] == "value"
+
+
+@pytest.mark.parametrize("status,expected_error", [(404, "HTTP 404"), (302, "redirect not followed (HTTP 302)")])
+async def test_ac09_final_non_success_poll_answer_gives_failed_result(
+    local_endpoint, fake_credential, fake_time, status, expected_error
+):
+    local_endpoint.script("/run", _accepted(local_endpoint, "/status/1"))
+    local_endpoint.script("/status/1", Reply(status, json_body={"detail": "x"}, headers={"X-Unused": "1"}))
+    executor = _make_executor(fake_time, url=local_endpoint.url("/run"))
+    content = _make_content({})
+
+    await _run(executor, content)
+
+    record = _record(content)
+    assert (record["status"], record["http_status"], record["error"]) == ("failed", status, expected_error)
+    assert local_endpoint.paths() == ["/run", "/status/1"]
+
+
+async def test_ac10_poll_interval_used_without_retry_after(local_endpoint, fake_credential, fake_time):
+    local_endpoint.script("/run", _accepted(local_endpoint, "/status/1"))
+    local_endpoint.script("/status/1", Reply(202), Reply(200, json_body={"ok": 1}))
+    executor = _make_executor(fake_time, url=local_endpoint.url("/run"), poll_interval_seconds=7)
+
+    await _run(executor, _make_content({}))
+
+    assert fake_time.sleeps == [7, 7]
+
+
+@pytest.mark.parametrize("retry_after", ["abc", "0", "-5", "PAST_DATE", "1.5"])
+async def test_edge_invalid_retry_after_falls_back_polling(local_endpoint, fake_credential, fake_time, retry_after):
+    if retry_after == "PAST_DATE":
+        retry_after = email.utils.formatdate(fake_time.wall - 120, usegmt=True)
+    local_endpoint.script("/run", _accepted(local_endpoint, "/status/1", **{"Retry-After": retry_after}))
+    local_endpoint.script(
+        "/status/1", Reply(202, headers={"Retry-After": retry_after}), Reply(200, json_body={"ok": 1})
+    )
+    executor = _make_executor(fake_time, url=local_endpoint.url("/run"), poll_interval_seconds=4)
+    content = _make_content({})
+
+    await _run(executor, content)
+
+    assert fake_time.sleeps == [4, 4]  # the poll interval applies, never less than one second
+    assert _record(content)["status"] == "succeeded"
+
+
+async def test_ac11_polling_timeout_gives_failed_result(local_endpoint, fake_credential, fake_time):
+    local_endpoint.script("/run", _accepted(local_endpoint, "/status/1"))
+    local_endpoint.script("/status/1", Reply(202))
+    executor = _make_executor(
+        fake_time, url=local_endpoint.url("/run"), poll_interval_seconds=3, polling_timeout_seconds=10
+    )
+    content = _make_content({})
+
+    await _run(executor, content)
+
+    record = _record(content)
+    assert record["status"] == "failed"
+    assert record["http_status"] == 202
+    assert record["error"] == "polling timed out after 10 s"
+    assert fake_time.sleeps == [3, 3, 3, 1]  # the last wait is cut by the limit
+    assert local_endpoint.paths() == ["/run"] + ["/status/1"] * 3  # no request after the deadline
+
+
+async def test_ac11_retry_after_beyond_polling_limit_times_out(local_endpoint, fake_credential, fake_time):
+    local_endpoint.script("/run", _accepted(local_endpoint, "/status/1", **{"Retry-After": "120"}))
+    executor = _make_executor(fake_time, url=local_endpoint.url("/run"), polling_timeout_seconds=10)
+    content = _make_content({})
+
+    await _run(executor, content)
+
+    assert fake_time.sleeps == [10]  # never waits past the limit
+    assert local_endpoint.paths() == ["/run"]
+    record = _record(content)
+    assert (record["status"], record["http_status"]) == ("failed", 202)
+    assert record["error"].startswith("polling timed out")
+
+
+async def test_ac11_poll_retries_stop_at_polling_deadline(local_endpoint, fake_credential, fake_time):
+    local_endpoint.script("/run", _accepted(local_endpoint, "/status/1", **{"Retry-After": "1"}))
+    local_endpoint.script("/status/1", Reply(503, text="busy", headers={"Retry-After": "60"}))
+    executor = _make_executor(fake_time, url=local_endpoint.url("/run"), polling_timeout_seconds=10, max_retries=3)
+    content = _make_content({})
+    start = fake_time.now
+
+    await _run(executor, content)
+
+    assert fake_time.sleeps == [1, 9]  # the 60 s Retry-After is cut to the polling time left
+    assert fake_time.now - start == 10
+    assert local_endpoint.paths() == ["/run", "/status/1"]  # no request after the deadline
+    record = _record(content)
+    assert record["status"] == "failed"
+    assert record["http_status"] == 202
+    assert record["error"].startswith("polling timed out")
+
+
+@pytest.mark.parametrize(
+    "location,allowed_hosts,expected_error",
+    [
+        ("http://localhost:{port}/status/secret", [], "Location host 'localhost' is not allowed"),
+        ("//other-host.example.test/status/secret", [], "Location host 'other-host.example.test' is not allowed"),
+        ("http://status.example.test/status/secret", ["status.example.test"], "Location scheme not allowed"),
+        ("ftp://127.0.0.1/status/secret", [], "Location scheme not allowed"),
+        ("http://[invalid/status/secret", [], "invalid Location"),
+    ],
+    ids=["host_not_allowed", "scheme_relative_other_host", "http_non_loopback_allowed_host", "other_scheme", "unparsable"],
+)
+async def test_ac12_location_rejected_without_request(
+    local_endpoint, fake_credential, fake_time, location, allowed_hosts, expected_error
+):
+    location = location.replace("{port}", str(local_endpoint.server.port))
+    local_endpoint.script("/run", Reply(202, headers={"Location": location}))
+    executor = _make_executor(fake_time, url=local_endpoint.url("/run"), allowed_hosts=allowed_hosts)
+    content = _make_content({})
+
+    await _run(executor, content)
+
+    assert local_endpoint.paths() == ["/run"]  # one request: nothing was sent to the Location
+    record = _record(content)
+    assert (record["status"], record["http_status"], record["error"]) == ("failed", 202, expected_error)
+    assert "secret" not in record["error"]
+    assert fake_time.sleeps == []
+
+
+async def test_ac12_new_location_while_polling_is_checked(local_endpoint, fake_credential, fake_time):
+    local_endpoint.script("/run", _accepted(local_endpoint, "/status/1"))
+    local_endpoint.script("/status/1", Reply(202, headers={"Location": "http://elsewhere.example.test/s"}))
+    executor = _make_executor(fake_time, url=local_endpoint.url("/run"))
+    content = _make_content({})
+
+    await _run(executor, content)
+
+    assert local_endpoint.paths() == ["/run", "/status/1"]
+    assert _record(content)["error"] == "Location host 'elsewhere.example.test' is not allowed"
+
+
+async def test_ac12_location_on_allowed_host_is_polled(local_endpoint, fake_credential, fake_time):
+    port = local_endpoint.server.port
+    local_endpoint.script("/run", Reply(202, headers={"Location": f"http://LocalHost:{port}/status/1"}))
+    local_endpoint.script("/status/1", Reply(200, json_body={"ok": 1}))
+    executor = _make_executor(fake_time, url=local_endpoint.url("/run"), allowed_hosts=["localhost"])
+    content = _make_content({})
+
+    await _run(executor, content)
+
+    assert local_endpoint.paths() == ["/run", "/status/1"]
+    assert _record(content)["status"] == "succeeded"
+
+
+@pytest.mark.parametrize(
+    "overrides,reply",
+    [
+        ({"async_polling": False}, Reply(202, headers={"Location": "/status/1"})),
+        ({"async_polling": True}, Reply(202)),
+    ],
+    ids=["polling_disabled", "initial_202_without_location"],
+)
+async def test_ac13_202_without_polling_is_succeeded(local_endpoint, fake_credential, fake_time, overrides, reply):
+    local_endpoint.script("/run", reply)
+    executor = _make_executor(fake_time, url=local_endpoint.url("/run"), **overrides)
+    content = _make_content({})
+
+    await _run(executor, content)
+
+    assert local_endpoint.paths() == ["/run"]
+    record = _record(content)
+    assert (record["status"], record["http_status"], record["body"], record["error"]) == ("succeeded", 202, None, None)
+
+
+# --- AC-27 — signed status addresses are polled without authorization ---
+
+_SIGNED_QUERY = "api-version=2016-06-01&sp=%2Ftriggers%2Fmanual&sig=abc%2Bdef%3D"
+
+
+@pytest.mark.parametrize(
+    "auth_type,headers,query",
+    [
+        ("managed_identity", {"X-Static": "keep"}, "api-version=1&sig=abc"),
+        ("managed_identity", {"X-Static": "keep"}, "api-version=1&SIG=abc"),
+        ("managed_identity", {"X-Static": "keep"}, _SIGNED_QUERY),
+        ("none", {"Authorization": "Basic c3ludGhldGlj", "X-Static": "keep"}, "sig=abc"),
+    ],
+    ids=["managed_identity_sig", "managed_identity_SIG_uppercase", "encoded_signature_exact_query", "none_with_static_authorization"],
+)
+async def test_ac27_signed_location_polled_without_authorization(
+    local_endpoint, fake_credential, fake_time, auth_type, headers, query
+):
+    local_endpoint.script("/run", _accepted(local_endpoint, f"/status/1?{query}"))
+    local_endpoint.script("/status/1", Reply(202), Reply(200, json_body={"final": "answer"}))
+    executor = _make_executor(
+        fake_time,
+        url=local_endpoint.url("/run"),
+        auth_type=auth_type,
+        token_scope=SCOPE if auth_type == "managed_identity" else "",
+        headers=headers,
+    )
+    content = _make_content({})
+
+    await _run(executor, content)
+
+    initial, *polls = local_endpoint.requests
+    if auth_type == "managed_identity":
+        assert initial.headers["authorization"] == f"Bearer {TOKEN}"
+    else:
+        assert initial.headers["authorization"] == headers["Authorization"]
+    assert len(polls) == 2
+    for poll in polls:
+        assert "authorization" not in poll.headers  # neither the token nor the static header
+        assert poll.headers["x-static"] == "keep"  # other static headers are still sent
+        assert poll.raw_query == query  # exactly as received, not re-encoded
+    assert fake_credential.scopes == ([(SCOPE,)] if auth_type == "managed_identity" else [])
+    record = _record(content)
+    assert (record["status"], record["body"]) == ("succeeded", {"final": "answer"})
+
+
+async def test_ac27_signed_location_followed_by_poll_answer_failure(local_endpoint, fake_credential, fake_time):
+    local_endpoint.script("/run", _accepted(local_endpoint, "/status/1?sig=abc"))
+    local_endpoint.script("/status/1", Reply(403, text="no"))
+    executor = _make_executor(fake_time, url=local_endpoint.url("/run"))
+    content = _make_content({})
+
+    await _run(executor, content)
+
+    assert "authorization" not in local_endpoint.requests[1].headers
+    record = _record(content)
+    assert (record["status"], record["http_status"], record["error"]) == ("failed", 403, "HTTP 403")
+
+
+async def test_ac27_initial_url_with_sig_keeps_authentication(local_endpoint, fake_credential, fake_time):
+    local_endpoint.script("/run", _accepted(local_endpoint, "/status/1"))
+    local_endpoint.script("/status/1", Reply(200, json_body={"ok": 1}))
+    executor = _make_executor(fake_time, url=local_endpoint.url("/run?sig=abc"))
+
+    await _run(executor, _make_content({}))
+
+    initial, poll = local_endpoint.requests
+    assert initial.headers["authorization"] == f"Bearer {TOKEN}"  # the rule covers poll requests only
+    assert poll.headers["authorization"] == f"Bearer {TOKEN}"  # unsigned Location: authenticated again
+
+
+async def test_ac27_signed_then_unsigned_location_gets_token_again(local_endpoint, fake_credential, fake_time):
+    local_endpoint.script("/run", _accepted(local_endpoint, "/status/1?sig=abc"))
+    local_endpoint.script("/status/1", _accepted(local_endpoint, "/status/2?api-version=1"))
+    local_endpoint.script("/status/2", _accepted(local_endpoint, "/status/3?sig=def"), )
+    local_endpoint.script("/status/3", Reply(200, json_body={"ok": 1}))
+    executor = _make_executor(fake_time, url=local_endpoint.url("/run"))
+
+    await _run(executor, _make_content({}))
+
+    has_auth = [("authorization" in r.headers) for r in local_endpoint.requests]
+    assert local_endpoint.paths() == ["/run", "/status/1", "/status/2", "/status/3"]
+    assert has_auth == [True, False, True, False]  # decided per poll request from its own Location
+    assert len(fake_credential.scopes) == 1  # the cached token is reused
+
+
+# --- AC-28 — time budget while polling ---
+
+async def test_ac28_item_time_budget_during_polling_gives_failed_result(local_endpoint, fake_credential, fake_time):
+    local_endpoint.script("/run", _accepted(local_endpoint, "/status/1"))
+    local_endpoint.script("/status/1", Reply(202))
+    executor = _make_executor(
+        fake_time,
+        url=local_endpoint.url("/run"),
+        timeout_secs=8,  # item budget: 3 seconds, below the 300 s polling limit
+        poll_interval_seconds=2,
+        polling_timeout_seconds=300,
+    )
+    content = _make_content({})
+    start = fake_time.now
+
+    await _run(executor, content)
+
+    record = _record(content)
+    assert record["status"] == "failed"
+    assert record["http_status"] == 202
+    assert record["error"].startswith("time budget exceeded")
+    assert fake_time.sleeps == [2, 1]
+    assert fake_time.now - start <= 3
+
+
+# ---------------------------------------------------------------------------
+# Scenario 4 — catalog entry (T011)
+# ---------------------------------------------------------------------------
+
+CATALOG_DEFAULTS = {
+    "enabled": True,
+    "condition": "",
+    "fail_pipeline_on_error": False,
+    "debug_mode": False,
+    "url": "",
+    "method": "POST",
+    "headers": {},
+    "auth_type": "managed_identity",
+    "token_scope": "",
+    "body_mapping": {},
+    "body_static": {},
+    "include_missing_as_null": False,
+    "query_mapping": {},
+    "timeout_seconds": 30,
+    "async_polling": True,
+    "poll_interval_seconds": 5,
+    "polling_timeout_seconds": 300,
+    "allowed_hosts": [],
+    "max_retries": 3,
+    "retry_backoff_seconds": 1,
+    "retry_backoff_factor": 2,
+    "output_field": "http_response",
+    "response_path": "",
+    "continue_on_error": True,
+    "max_concurrent": 5,
+    "timeout_secs": 720,
+}
+
+
+def test_ac24_catalog_entry_registered():
+    from contentflow.executors.executor_registry import ExecutorRegistry
+
+    registry = ExecutorRegistry.load_default_catalog()
+
+    assert "http_request" in registry
+    config = registry.get_executor_config("http_request")
+    assert config.module_path == "contentflow.executors.http_request_executor"
+    assert config.class_name == "HttpRequestExecutor"
+    assert registry._load_executor_class(config) is HttpRequestExecutor
+    assert config.category == "transform"
+    assert config.ui_metadata is not None and config.ui_metadata.icon
+    assert set(config.settings_schema) == set(CATALOG_DEFAULTS)  # every setting of the spec, no other
+    for name, default in CATALOG_DEFAULTS.items():
+        schema = config.settings_schema[name]
+        assert schema.default == default, name
+        assert schema.title and schema.description, name
+    assert config.settings_schema["url"].required is True
+    assert config.settings_schema["method"].options == ["POST", "GET", "PUT", "PATCH", "DELETE"]
+    assert config.settings_schema["auth_type"].options == ["managed_identity", "none"]
+    assert (config.settings_schema["max_retries"].min, config.settings_schema["max_retries"].max) == (0, 10)
+    assert config.settings_schema["allowed_hosts"].type == "array"
+    for name in ("headers", "body_mapping", "body_static", "query_mapping"):
+        assert config.settings_schema[name].type == "object"
+    # The descriptions carry the rules pipeline builders need.
+    described = " ".join(s.description for s in config.settings_schema.values()) + config.description
+    assert "whole ${ENV_VAR}" in described
+    assert "shared access signature" in described
+    assert "idempotency" in described
+
+
+def test_ac24_catalog_defaults_create_the_executor_without_warning(caplog):
+    from contentflow.executors.executor_config import ExecutorInstanceConfig
+    from contentflow.executors.executor_registry import ExecutorRegistry
+
+    registry = ExecutorRegistry.load_default_catalog()
+    instance_config = ExecutorInstanceConfig(
+        id="from_catalog",
+        type="http_request",
+        settings={"url": "https://example.test/hook", "token_scope": SCOPE},
+    )
+
+    with caplog.at_level(logging.WARNING, logger="contentflow.executors.http_request_executor"):
+        executor = registry.create_executor_instance("http_request", instance_config)
+
+    assert isinstance(executor, HttpRequestExecutor)
+    assert (executor.method, executor.auth_type, executor.output_field) == ("POST", "managed_identity", "http_response")
+    assert (executor.max_retries, executor.timeout_seconds, executor.timeout_secs) == (3, 30, 720)
+    assert (executor.async_polling, executor.poll_interval_seconds, executor.polling_timeout_seconds) == (True, 5, 300)
+    assert executor.continue_on_error is True and executor.max_concurrent == 5
+    assert not [r for r in caplog.records if r.name == "contentflow.executors.http_request_executor"]
+
+
+def test_ac24_catalog_requires_the_url():
+    from contentflow.executors.executor_registry import ExecutorRegistry
+
+    config = ExecutorRegistry.load_default_catalog().get_executor_config("http_request")
+    with pytest.raises(ValueError, match="url"):
+        config.validate_settings({"token_scope": SCOPE})
+
+
+# ---------------------------------------------------------------------------
+# Cross-cutting — no secrets in logs or results (T014)
+# ---------------------------------------------------------------------------
+
+SECRET_HEADER = "secret-header-value"
+SECRET_BODY = "secret-body-value"
+SECRET_PATH = "secret-path-segment"
+SECRET_QUERY = "secret-query-value"
+SECRET_SIG = "secret-sig-value"
+ALL_SECRETS = (TOKEN, SECRET_HEADER, SECRET_BODY, SECRET_PATH, SECRET_QUERY, SECRET_SIG)
+
+
+async def test_ac21_logs_and_results_contain_no_secrets(local_endpoint, fake_credential, fake_time, caplog, monkeypatch):
+    monkeypatch.setenv("HTTP_TEST_SECRET_HEADER", SECRET_HEADER)
+    caplog.set_level(logging.DEBUG)
+    ep = local_endpoint
+    query = f"k={SECRET_QUERY}"
+    ep.script(f"/ok/{SECRET_PATH}", Reply(200, json_body={"r": SECRET_BODY}))
+    ep.script(
+        f"/retry/{SECRET_PATH}",
+        Reply(503, text=SECRET_BODY),
+        Reply(429, headers={"Retry-After": "2"}),
+        Reply(200, json_body={"r": SECRET_BODY}),
+    )
+    ep.script(
+        f"/async/{SECRET_PATH}",
+        Reply(202, headers={"Location": ep.url(f"/poll/{SECRET_PATH}?{query}"), "Retry-After": "1"}),
+    )
+    ep.script(f"/poll/{SECRET_PATH}", Reply(202), Reply(200, json_body={"r": SECRET_BODY}))
+    ep.script(f"/signed/{SECRET_PATH}", Reply(202, headers={"Location": ep.url(f"/signedpoll/{SECRET_PATH}?sig={SECRET_SIG}%2B")}))
+    ep.script(f"/signedpoll/{SECRET_PATH}", Reply(202), Reply(200, json_body={"r": SECRET_BODY}))
+    ep.script(f"/bad/{SECRET_PATH}", Reply(400, text=SECRET_BODY))
+    ep.script(f"/forever/{SECRET_PATH}", Reply(202, headers={"Location": ep.url(f"/waiting/{SECRET_PATH}?{query}")}))
+    ep.script(f"/waiting/{SECRET_PATH}", Reply(202))
+    ep.script(
+        f"/elsewhere/{SECRET_PATH}",
+        Reply(202, headers={"Location": f"http://other.example.test/{SECRET_PATH}?sig={SECRET_SIG}"}),
+    )
+    common = dict(
+        debug_mode=True,
+        headers={"X-Secret": "${HTTP_TEST_SECRET_HEADER}"},
+        body_static={"s": SECRET_BODY},
+        query_mapping={"q": "q"},
+        polling_timeout_seconds=20,
+        poll_interval_seconds=2,
+    )
+    content_data = {"q": SECRET_QUERY}
+    errors: List[str] = []
+
+    async def run_case(path: str, **overrides) -> dict:
+        executor = _make_executor(fake_time, url=ep.url(f"{path}/{SECRET_PATH}?{query}"), **{**common, **overrides})
+        content = _make_content(dict(content_data))
+        await _run(executor, content)
+        record = _record(content)
+        if record["error"]:
+            errors.append(record["error"])
+        return record
+
+    assert (await run_case("/ok"))["status"] == "succeeded"
+    assert (await run_case("/retry"))["status"] == "succeeded"
+    assert (await run_case("/async"))["status"] == "succeeded"
+    assert (await run_case("/signed"))["status"] == "succeeded"
+    assert (await run_case("/bad"))["status"] == "failed"
+    assert "polling timed out" in (await run_case("/forever"))["error"]
+    assert "is not allowed" in (await run_case("/elsewhere"))["error"]
+    assert (await run_case("/ok", auth_type="none", token_scope=""))["status"] == "succeeded"
+
+    # A connection failure on an address with a secret path and query.
+    port = _closed_loopback_port()
+    executor = _make_executor(fake_time, url=f"http://127.0.0.1:{port}/{SECRET_PATH}?{query}", max_retries=1, **common)
+    content = _make_content(dict(content_data))
+    await _run(executor, content)
+    errors.append(_record(content)["error"])
+
+    # A token failure and an unexpected error whose own messages hold secrets.
+    fake_credential.fail_with = RuntimeError(f"{SECRET_HEADER} {SECRET_PATH} {SECRET_QUERY} {SECRET_SIG}")
+    errors.append((await run_case("/ok"))["error"])
+    fake_credential.fail_with = None
+    executor = _make_executor(fake_time, url=ep.url(f"/ok/{SECRET_PATH}?{query}"), **common)
+    content = _make_content(dict(content_data))
+    with patch.object(executor, "_send_once", AsyncMock(side_effect=RuntimeError(f"{ep.url('/x')}?{query} {TOKEN}"))):
+        await _run(executor, content)
+    errors.append(_record(content)["error"])
+
+    # Raising mode: the error text and the framework's own log of it.
+    executor = _make_executor(
+        fake_time,
+        url=ep.url(f"/bad/{SECRET_PATH}?{query}"),
+        continue_on_error=False,
+        fail_pipeline_on_error=True,
+        **common,
+    )
+    with pytest.raises(HttpRequestError) as excinfo:
+        await _run(executor, _make_content(dict(content_data)))
+    errors.append(str(excinfo.value))
+
+    formatter = logging.Formatter("%(name)s %(levelname)s %(message)s")
+    log_text = "\n".join(formatter.format(r) for r in caplog.records if r.name.startswith("contentflow"))
+    assert "without authorization (signed status URL)" in log_text  # the signed path was exercised and logged
+    assert "polling" in log_text and "127.0.0.1" in log_text and "retry" in log_text
+    for secret in ALL_SECRETS:
+        assert secret not in log_text, f"secret value leaked into logs: {secret}"
+        for error in errors:
+            assert secret not in error, f"secret value leaked into a result error: {secret}"
