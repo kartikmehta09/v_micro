@@ -255,3 +255,41 @@ None. The analysis fixes were applied to the spec before approval (spec section 
 - **Approval:** Approved — repository owner's delegate (conductor), 2026-11-16, under DEC-20261116-mariofonteles-scenario-b-autonomous.
 
 ## 13. AC evidence (filled at verification)
+
+**Run A — executor (2026-11-16).** Command (from `contentflow-lib`): `$env:PYTHONPATH='.'; & <shared venv python> -m pytest tests -q`. Targeted: `tests/test_foundry_agent_executor.py` → 84 passed. Full suite → 113 passed (29 baseline + 84 new), 1 failed (`tests/test_csv_extractor.py::test_tsv_delimiter`, the known pre-existing failure). Compile of the executor and the connector: exit 0. Catalog: `foundry_agent` loads, class `FoundryAgentExecutor`, 38 executors listed. Rows for AC-16, AC-17, AC-18, and AC-21 belong to Run B and the conductor.
+
+| AC | Test(s) in `tests/test_foundry_agent_executor.py` | Result |
+|---|---|---|
+| AC-01 | `test_ac01_invokes_agent_reference_with_default_credential` | Pass |
+| AC-02 | `test_ac02_message_has_prompt_notice_and_data_blocks`, `test_ac02_list_input_fields_use_path_as_label` | Pass |
+| AC-03 | `test_ac03_data_tags_in_values_are_neutralized` | Pass |
+| AC-04 | `test_ac04_valid_output_stored_with_metadata`, `test_ac04_fenced_json_is_extracted`, `test_ac04_top_level_array_is_extracted`, `test_ac04_text_output_without_schema` | Pass |
+| AC-05 | `test_ac05_invalid_output_retried_then_fails` (4 cases), `test_ac05_error_text_names_rule_path_and_keyword` | Pass |
+| AC-06 | `test_ac06_invalid_then_valid_output_is_stored` | Pass |
+| AC-07 | `test_ac07_approval_request_fails_without_approval` (4 types), `test_ac07_approval_wins_over_client_side_tool_call`, `test_ac07_real_response_with_oauth_consent_request_fails` | Pass |
+| AC-08 | `test_ac08_non_completed_status_fails` (3 statuses) | Pass |
+| AC-09 | `test_ac09_empty_version_warns_once_and_omits_version`, `test_ac09_unpinned_version_records_version_reported_by_service` | Pass |
+| AC-10 | `test_ac10_rate_limit_is_retried`, `test_ac10_retry_after_hint_is_honored_and_capped`, `test_ac10_server_timeout_and_connection_errors_are_retried` (4 cases), `test_ac10_failed_response_with_transient_error_code_is_retried`, `test_ac10_backoff_grows` | Pass |
+| AC-11 | `test_ac11_retries_exhausted_fails` (4 requests), `test_ac11_client_error_not_retried` (400, 401, 403, 404; 1 request) | Pass |
+| AC-12 | `test_ac12_continue_on_error_records_failure`, `test_ac12_continue_on_error_with_pipeline_flag_false_also_records` | Pass |
+| AC-13 | `test_ac13_failure_raises_by_default`, `test_ac13_missing_input_field_fails`, `test_ac13_present_but_null_input_field_is_sent_as_null` | Pass |
+| AC-14 | `test_ac14_logs_exclude_prompt_data_and_output` (success, schema failure with marker in an output key, invalid JSON, approval, service error echoing data) | Pass |
+| AC-15 | `test_ac15_invalid_configuration_rejected` (19 cases), `test_ac15_failure_defaults` | Pass |
+| AC-19 | `test_ac19_catalog_entry_loads_and_resolves_class` | Pass |
+| AC-20 | Full suite (Run A interim; final run after Run B in T020) | 113 passed, 1 known failure |
+| AC-22 | `test_ac22_time_budget_stops_retries_and_records_failure`, `test_ac22_output_retry_respects_time_budget` | Pass |
+| AC-23 | `test_ac23_client_side_tool_call_fails_without_retry` (7 types), `test_ac23_service_side_tool_calls_are_accepted` (4 types) | Pass |
+| AC-24 | `test_ac24_all_items_finish_before_cleanup_then_first_error_raised`, `test_ac24_first_error_in_input_order_is_raised` | Pass |
+| FR-001 | `test_ac01_*`, `test_connector_requires_initialize_and_omits_missing_version`, `test_connector_cleanup_tolerates_close_errors`, `test_connector_initialize_failure_releases_credential`, `test_connector_is_created_per_process_input_call` | Pass |
+
+Mutation checks (temporary edits, reverted): adding the schema error message to the D-14 text made AC-05 and AC-14 tests fail; removing `return_exceptions=True` made both AC-24 tests fail.
+
+**Run A implementation notes (what was built, where it differs from the plan text):**
+
+- The data notice in the message contains no literal `<data …>` or `</data>` tag, so the message holds only the tags written for the blocks (AC-03 read strictly). Neutralization uses `<(?=\s*/?\s*data)` (also catches whitespace variants); the block still decodes to the original value.
+- The retry wait and the clock are module functions `_sleep` and `_monotonic` (tests patch these instead of `asyncio.sleep`).
+- Each request is also capped by `asyncio.wait_for(request_timeout + 1 s)`, so the per-request timeout is a total bound; `asyncio.TimeoutError` counts as a transient timeout.
+- The connector of a `process_input` call is carried in a `ContextVar` (with its owner), not in an instance attribute, so concurrent calls on one executor never share or close each other's connector (D-02, D-12). `process_content_item` called without `process_input` creates and releases its own connector.
+- `input_fields` and `output_schema` also accept a JSON string; `max_concurrent` (1–10) and `timeout_secs` (≥10) are validated at creation like the catalog does.
+- `tool_search_call` is not in the service-executed set of section 3.1, so it fails the item (fail-closed, as designed).
+- `uv.lock` was not refreshed: follow-up T001a (network failure, see tasks.md).
