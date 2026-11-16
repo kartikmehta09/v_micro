@@ -82,7 +82,7 @@ resource "azurerm_servicebus_queue" "input" {
   dead_lettering_on_message_expiration = true
 
   # Duplicate detection is set only when the queue is created: changing it replaces the queue.
-  # The window stays null (provider default PT10M) while detection is off, so a disabled plan shows no change.
+  # The window stays null (provider default PT10M) while detection is turned off, so that plan shows no change.
   requires_duplicate_detection            = var.requires_duplicate_detection
   duplicate_detection_history_time_window = var.requires_duplicate_detection ? var.duplicate_detection_history_time_window : null
 }

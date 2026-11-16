@@ -6,6 +6,11 @@
 # Namespace and queue names come from environment variables, which are set on the
 # ContentFlow API and worker when the Service Bus connector is deployed
 # (ENABLE_SERVICE_BUS=true) or in samples/.env for local runs.
+#
+# The deployed queues have duplicate detection on by default (SERVICE_BUS_DUPLICATE_DETECTION=false turns
+# it off). It only has effect when producers set MessageId to a business key. Queues that were created
+# without it need SERVICE_BUS_DUPLICATE_DETECTION=false, otherwise provisioning fails with error 40000
+# (see infra/README.md).
 
 pipelines:
   - name: service_bus_roundtrip
