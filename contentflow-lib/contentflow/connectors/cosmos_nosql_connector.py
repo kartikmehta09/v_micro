@@ -2,8 +2,9 @@
 Cosmos DB NoSQL connector for querying containers.
 
 Provides async access to Azure Cosmos DB NoSQL (SQL API) containers,
-supporting point reads and parameterised queries with environment-variable
-resolution for connection settings.
+supporting point reads, parameterised queries, and item writes (create,
+conditional replace, upsert) with environment-variable resolution for
+connection settings.
 """
 
 import logging
@@ -152,3 +153,71 @@ class CosmosNoSQLConnector(ConnectorBase):
                 break
 
         return results
+
+    # ------------------------------------------------------------------
+    # Public write helpers
+    #
+    # SDK errors propagate unchanged so callers can act on the status code
+    # (for example 409 conflict, 412 precondition failed, 404 not found).
+    # Write retries are deliberately not enabled (no ``retry_write``): callers
+    # that need claim semantics cannot distinguish their own earlier write
+    # from another writer's after an unknown outcome.
+    # ------------------------------------------------------------------
+
+    async def create_item(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Create a new item; fails with a conflict (409) when the ``id`` already
+        exists in the partition.
+
+        The partition key value is taken from the body, so the body must carry
+        the property named by the container's partition key path.
+
+        Returns:
+            The created item dict (including system properties such as ``_etag``).
+        """
+        await self.initialize()
+        item = await self._container_proxy.create_item(body=body)
+        return dict(item)
+
+    async def replace_item(
+        self,
+        item_id: str,
+        body: Dict[str, Any],
+        etag: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Replace an existing item.
+
+        Args:
+            item_id: The ``id`` of the item to replace.
+            body: The full replacement body.
+            etag: When given, the replace only succeeds if the item is unchanged
+                  since that version (``IfNotModified``); otherwise the service
+                  fails with a precondition failure (412).  Without an etag the
+                  replace is unconditional.  A missing item fails with not found (404).
+
+        Returns:
+            The replaced item dict (including system properties such as ``_etag``).
+        """
+        await self.initialize()
+
+        kwargs: Dict[str, Any] = {}
+        if etag is not None:
+            from azure.core import MatchConditions
+
+            kwargs["etag"] = etag
+            kwargs["match_condition"] = MatchConditions.IfNotModified
+
+        item = await self._container_proxy.replace_item(item=item_id, body=body, **kwargs)
+        return dict(item)
+
+    async def upsert_item(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Create the item, or replace it when it already exists (unconditional).
+
+        Returns:
+            The stored item dict (including system properties such as ``_etag``).
+        """
+        await self.initialize()
+        item = await self._container_proxy.upsert_item(body=body)
+        return dict(item)
