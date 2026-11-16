@@ -242,6 +242,42 @@ None (analysis changes were applied to the spec before approval, review round R1
 
 ## 14. AC evidence (filled at verification)
 
-| AC | Test | Command | Result |
+Run 1, 2026-11-16, from `contentflow-lib` with the shared test venv (`$env:PYTHONPATH='.'`). `TARGETED` = `python.exe -m pytest tests/test_defang.py tests/test_template_renderer_executor.py -q` → **83 passed, exit 0** (32 in `test_defang.py`, 51 in `test_template_renderer_executor.py`). `FULL` = `python.exe -m pytest tests -q` → **112 passed, 1 failed (`tests/test_csv_extractor.py::test_tsv_delimiter`, the known pre-existing failure), exit 1** (29 baseline passed + 83 new). `CATALOG` = `python.exe -c "from contentflow.executors.executor_registry import ExecutorRegistry as R; print('template_renderer' in R.load_default_catalog())"` → `True`, exit 0.
+
+| AC | Test (file `D` = `tests/test_defang.py`, `T` = `tests/test_template_renderer_executor.py`) | Command | Result |
 |---|---|---|---|
-| — | — | — | — |
+| AC-01 | `T::test_ac01_renders_content_fields_and_content_id`, `test_ac01_output_field_supports_dot_notation`, `test_ac01_dot_notation_creates_intermediate_objects`, `test_ac01_processes_a_list_of_items` | TARGETED | Pass |
+| AC-02 | `T::test_ac02_html_escapes_markup_in_values` | TARGETED | Pass |
+| AC-03 | `T::test_ac03_text_format_does_not_escape` | TARGETED | Pass |
+| AC-04 | `D::test_ac04_defang_http_url` | TARGETED | Pass |
+| AC-05 | `D::test_ac05_defang_https_url_with_path_and_query`, `test_ac05_url_keeps_trailing_sentence_punctuation` | TARGETED | Pass |
+| AC-06 | `D::test_ac06_defang_bare_domain`, `test_ac06_domain_before_sentence_period`, `test_ac06_file_name_shaped_tokens_are_defanged` | TARGETED | Pass |
+| AC-07 | `D::test_ac07_defang_ipv4`, `test_ac07_non_ipv4_numbers_are_unchanged` (`1.2.3.4.5`, `999.1.1.1`, `3.14`, `1.2.3`, `v2.1`) | TARGETED | Pass |
+| AC-08 | `D::test_ac08_defang_email_address` | TARGETED | Pass |
+| AC-09 | `D::test_ac09_defang_leaves_ordinary_text_unchanged` | TARGETED | Pass |
+| AC-10 | `D::test_ac10_defang_is_idempotent` (AC-04 to AC-08 and AC-27 inputs), `test_ac10_defang_keeps_markup_type` | TARGETED | Pass |
+| AC-11 | `T::test_ac11_defang_values_applies_to_every_expression` (also `\|safe` and non-text values), `test_ac11_defang_filter_is_available_without_defang_values`, `test_ac11_defang_values_with_filter_is_idempotent` | TARGETED | Pass (the first failed before T009, as intended) |
+| AC-12 | `T::test_ac12_render_failure_stops_pipeline_by_default` | TARGETED | Pass |
+| AC-13 | `T::test_ac13_lenient_undefined_renders_empty` | TARGETED | Pass |
+| AC-14 | `T::test_ac14_sandbox_blocks_unsafe_attribute_strict`, `test_ac14_sandbox_blocks_unsafe_attribute_lenient` | TARGETED | Pass |
+| AC-15 | `T::test_ac15_template_cannot_modify_content` (strict and lenient) | TARGETED | Pass |
+| AC-16 | `T::test_ac16_syntax_error_detected_at_init`, `test_ac16_syntax_error_in_template_file_detected_at_init` | TARGETED | Pass |
+| AC-17 | `T::test_ac17_renders_template_file_under_base_dir` (with `{% include %}`) | TARGETED | Pass |
+| AC-18 | `T::test_ac18_template_file_traversal_rejected` (7 cases, no read of the outside file), `test_ac18_include_outside_template_folder_is_not_loaded`, `test_ac18_link_pointing_outside_the_folder_is_rejected`, `test_ac18_include_through_a_link_outside_the_folder_is_not_loaded` (folder link; a junction when symbolic links are not permitted) | TARGETED | Pass; mutation check: removing either confinement check makes these tests fail |
+| AC-19 | `T::test_ac19_continue_on_error_sets_null_and_error_field`, `test_ac19_error_field_follows_a_dotted_output_field` | TARGETED | Pass |
+| AC-20 | `T::test_ac20_condition_not_met_passes_item_unchanged`, `test_ac20_condition_met_renders_item` | TARGETED | Pass |
+| AC-21 | `T::test_ac21_catalog_entry_registered_and_complete` | TARGETED, CATALOG | Pass; `True` |
+| AC-22 | `T::test_ac22_invalid_configuration_rejected` (9 cases), `test_ac22_fail_pipeline_off_requires_continue_on_error`, `test_ac22_template_file_or_folder_not_found` | TARGETED | Pass |
+| AC-23 | Existing library tests | FULL | Pass: 29 baseline tests pass; only `test_tsv_delimiter` fails (pre-existing) |
+| AC-24 | Name search over the repository, run by the conductor (T015) | conductor | Pending (not run by this run) |
+| AC-25 | `T::test_ac25_logs_and_errors_exclude_values` (`continue_on_error` false and true; `caplog` at DEBUG, `debug_mode` true) | TARGETED | Pass; the raw engine message does quote the sentinel (checked), so the test is meaningful |
+| AC-26 | `T::test_ac26_error_field_write_failure_is_sanitized` | TARGETED | Pass |
+| AC-27 | `D::test_ac27_defang_internationalized_and_lookalike_domains` | TARGETED | Pass |
+| AC-28 | `T::test_ac28_extensions_disabled` | TARGETED | Pass |
+| AC-29 | `T::test_ac29_inline_template_cannot_include` | TARGETED | Pass |
+| AC-30 | `T::test_ac30_settings_from_environment_variables` (inline and file settings) | TARGETED | Pass |
+
+**Notes from the run**
+- T002 fallback (plan D3): `uv lock` failed three times with a TLS handshake error against the PyPI file host (`files.pythonhosted.org`), and `uv lock --offline` cannot resolve from the cache. `uv.lock` is unchanged (it already pins `jinja2 3.1.6`); follow-up T002a (refresh from a network where the file host is reachable) is recorded in tasks.md.
+- Defang scaling on hostile input (extra, beyond the plan): the label count of the domain rule is capped at 126 and the email local part must start at the start of a character run, so 160 KB inputs such as `a.a.a.…` or `1.1.1.…` take about 1 to 2 seconds and grow linearly (`D::test_defang_handles_hostile_input_in_bounded_time`).
+- T011 (template-file confinement) was written inside the same module as T007, so the T010 tests were not run red first; the mutation check above shows they fail when the confinement is removed.
