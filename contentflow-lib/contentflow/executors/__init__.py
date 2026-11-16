@@ -44,6 +44,7 @@ from .pass_through import PassThroughExecutor
 from .cosmos_db_lookup_executor import CosmosDBLookupExecutor
 from .cosmos_db_dedup_executor import CosmosDBDedupExecutor
 from .http_request_executor import HttpRequestExecutor
+from .template_renderer_executor import TemplateRendererExecutor
 
 # Document Set executors
 from .document_set_initializer import DocumentSetInitializerExecutor
@@ -106,6 +107,7 @@ __all__ = [
     "CosmosDBLookupExecutor",
     "CosmosDBDedupExecutor",
     "HttpRequestExecutor",
+    "TemplateRendererExecutor",
     # Document Set
     "DocumentSetInitializerExecutor",
     "DocumentSetCollectorExecutor",
