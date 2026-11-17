@@ -1,6 +1,6 @@
 # Tasks — SPEC-20261116-mariofonteles-http-request-executor: HTTP request executor
 
-**Spec:** [spec.md](spec.md) · **Plan:** [plan.md](plan.md) · **Last updated:** 2026-11-16
+**Spec:** [spec.md](spec.md) · **Plan:** [plan.md](plan.md) · **Last updated:** 2026-11-17
 
 Format: `- [ ] T001 [P] [US1] [AC-02] <action> in <path> — verify: <command or check>`
 `[P]` = can run in parallel with other `[P]` tasks of the same phase. `[SUPPORT]` = serves the whole work item.
@@ -100,3 +100,11 @@ Setup: none (no new dependency; `yarl` comes with `aiohttp`).
 | SC-003 | T006 (AC-14), T009 (AC-12) |
 | SC-004 | T006 (AC-28), T009 (AC-11) |
 | SC-005 | T015 |
+
+## Bug fixes (after delivery)
+
+- [x] B001 [SUPPORT] [AC-24] [FR-015] Catalog defaults: the API validates each catalog entry with `ExecutorCatalogDefinition`, whose setting `default` accepts only `str | int | float | bool | None`; the `http_request` entry had object and list defaults (`headers`, `body_mapping`, `body_static`, `query_mapping`, `allowed_hosts`), so the API skipped the whole entry and the designer showed the step as unknown. Defaults set to `null` in `contentflow-lib/executor_catalog.yaml` (types, titles, descriptions unchanged; runtime unchanged: the executor treats a null value as `{}` / `[]`). Regression tests added in `contentflow-lib/tests/test_executor_catalog_defaults.py` (every catalog default is scalar or null; `HttpRequestExecutor` builds with the five settings absent or null) — verify: `& <py> -m pytest tests/test_executor_catalog_defaults.py -q`
+  - Evidence (2026-11-17): `tests/test_executor_catalog_defaults.py` → 4 passed. The scalar-default test fails on the pre-fix catalog and names the five settings (`http_request.headers`, `body_mapping`, `body_static`, `query_mapping`, `allowed_hosts`). `tests/test_http_request_executor.py` → 156 passed, 1 failed before B002 (`test_ac24_catalog_entry_registered` still expected the old defaults; fixed in B002); every other test of that file passed.
+  - Evidence (API model, throwaway script, not committed): every entry of the fixed catalog validated with `ExecutorCatalogDefinition` (the API's check, `synced_at` added as the API service does) → 38 entries, 0 rejected; the catalog at the previous commit → 38 entries, 1 rejected (`http_request`, on the five defaults above).
+- [x] B002 [SUPPORT] [AC-24] Update `CATALOG_DEFAULTS` in `contentflow-lib/tests/test_http_request_executor.py`: `headers`, `body_mapping`, `body_static`, `query_mapping`, and `allowed_hosts` now expect `None` (they expected `{}` / `[]`, so `test_ac24_catalog_entry_registered` failed after B001). Only those five values changed — verify: `& <py> -m pytest tests/test_executor_catalog_defaults.py tests/test_http_request_executor.py -q`
+  - Evidence (2026-11-17): both files together → 161 passed, 0 failed (the 4 new tests and the 157 existing ones, including `test_ac24_catalog_entry_registered`).
