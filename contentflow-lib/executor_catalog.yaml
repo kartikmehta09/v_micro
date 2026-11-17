@@ -6316,7 +6316,7 @@ executor_catalog:
         title: "Headers"
         description: "Static request headers (name to value). Give secret values as a whole ${ENV_VAR}; they are never logged. An Authorization header is not allowed with managed_identity"
         required: false
-        default: {}
+        default: null
         ui_component: "json"
 
       # ---- Authentication ----
@@ -6343,7 +6343,7 @@ executor_catalog:
         title: "Body Mapping"
         description: "JSON body keys mapped to dotted paths in content.data, for example {\"subject\": \"document.title\"}. Missing fields (and fields whose value is null) are omitted unless 'Include Missing As Null' is enabled"
         required: false
-        default: {}
+        default: null
         ui_component: "json"
 
       body_static:
@@ -6351,7 +6351,7 @@ executor_catalog:
         title: "Static Body Values"
         description: "Fixed values merged into the JSON body; string values may be a whole ${ENV_VAR}. A key must not also appear in 'Body Mapping'"
         required: false
-        default: {}
+        default: null
         ui_component: "json"
 
       include_missing_as_null:
@@ -6367,7 +6367,7 @@ executor_catalog:
         title: "Query Mapping"
         description: "Query parameters mapped to dotted paths in content.data. Values are URL-encoded and added to the parameters already in the address; missing fields are omitted"
         required: false
-        default: {}
+        default: null
         ui_component: "json"
 
       # ---- Timeouts and asynchronous operations ----
@@ -6413,7 +6413,7 @@ executor_catalog:
         title: "Allowed Hosts"
         description: "Extra bare host names (no scheme, port, or path) that status addresses may point to, comma-separated. The host of 'URL' is always allowed; a Location on any other host is never called. Redirects are never followed"
         required: false
-        default: []
+        default: null
         ui_component: "input"
 
       # ---- Retries ----
