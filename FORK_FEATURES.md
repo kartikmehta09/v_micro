@@ -68,11 +68,12 @@ All new executors are registered in `contentflow-lib/executor_catalog.yaml`, so 
 
 - `contentflow-lib/constraints-agent-framework.txt` pins the `agent-framework` packages to the versions in `uv.lock`; both Dockerfiles install with it. Without it, pip cannot resolve `agent-framework==1.0.0` from a clean cache (an upstream issue).
 - `azure.yaml` builds all three images remotely in Azure Container Registry and runs the API post-deploy hook with PowerShell on Windows and `sh` elsewhere, so `azd up` works without Docker Desktop or Git Bash.
-- The Foundry model deployments are a parameter, so a region without quota for the defaults (`gpt-4.1-mini`, `gpt-4.1`) can use other models. See the infra README for the azd setting.
+- The Foundry model deployments are a parameter, so a region without quota for the defaults (`gpt-4.1-mini`, `gpt-4.1`) can use other models: `azd env set AI_MODEL_DEPLOYMENTS '<JSON array>'` (azd 1.23.4 or later; unset or `[]` keeps the defaults). See the infra README for an example.
+- In AI Landing Zone mode the container registry has public access disabled; if a remote build cannot reach it, set `remoteBuild: false` and build from a machine with Docker and network access to the registry.
 
 ## 9. Fan-in single-item fix
 
-`fan_in_aggregator` raised `NotImplementedError` when a branch sent a single item instead of a list; it now aggregates a single item like a one-element list.
+`fan_in_aggregator` raised `NotImplementedError` when its input was a single item or a flat list (for example a join of two branches that each sent one item); it now merges them by item ID. Lists of lists (a join of list-shaped branches, as in vault runs) behave as before.
 
 ## 10. Event-triage sample and helper scripts
 
@@ -90,8 +91,10 @@ Agents in the sample have no tools: evidence collection is deterministic and liv
 
 Helper scripts (standard library plus the library's Azure SDKs):
 
-- `infra/scripts/publish_pipeline.py --api-url <api> --file pipeline.yaml [--vault <name>] [--dry-run]` validates a pipeline YAML offline, creates or updates it by name through the ContentFlow API, and optionally creates a vault bound to it.
-- `infra/scripts/send_service_bus_message.py --namespace <ns>.servicebus.windows.net --queue <queue> --file event.json [--message-id ...] [--correlation-id ...] [--session-id ...]` sends a test message with Microsoft Entra authentication.
+- `infra/scripts/publish_pipeline.py --file pipeline.yaml --api-url <API host> [--vault <name>] [--dry-run]` validates a pipeline YAML (a single `pipeline:` mapping) offline, creates or updates it by name through the ContentFlow API, and optionally creates a vault bound to it. The API host is the value azd prints as `API_ENDPOINT` (or `CONTENTFLOW_API_URL`); an optional bearer token for a gateway in front of the API comes from `CONTENTFLOW_API_TOKEN` and is never printed.
+- `infra/scripts/send_service_bus_message.py --namespace <namespace> --queue <queue> --file event.json [--message-id ...] [--correlation-id ...] [--session-id ...] [--count N] [--dry-run]` sends a test message with Microsoft Entra authentication (the identity needs Azure Service Bus Data Sender).
+
+The sample reads every address from environment variables (`${ENV_VAR}` as a whole value; for Log Analytics, `LOG_ANALYTICS_QUERY_URL` holds the full query address, because `http_request` rejects placeholders embedded in a longer URL).
 
 ## Engineering conventions added
 
@@ -111,6 +114,7 @@ Helper scripts (standard library plus the library's Azure SDKs):
 | Limitation | Effect | Workaround |
 |---|---|---|
 | Edge-level conditions (`to: [{target, condition}]`) are parsed but never built (upstream) | Sample 44 and the conditional examples in `PARALLEL_WORKFLOWS_GUIDE.md` do not run | Route with the per-step `condition` setting, as sample 47 does |
+| A join whose branches send different shapes (one a single item, another a list) has no matching `fan_in_aggregator` handler | The run fails with `cannot handle message of type list` | Keep every branch's output the same shape (step conditions pass items through unchanged, so routed branches stay consistent) |
 | The processing worker does not retry a run that ends `failed`, and the source message is already settled | A failed run is lost silently | Alert on failed executions; design pipelines to always publish a result (for example "evidence incomplete") |
 | The worker's queue visibility timeout is 300 s and is not extended | A run longer than 300 s is dispatched again | Keep runs well under 300 s; `cosmos_db_dedup` protects side effects |
 | `http_request` calls one fixed address per step | No per-item paths or callback addresses from messages; query text needs a template helper step | Build filters and KQL in `template_renderer`; use a relay Logic App for per-message addresses |
