@@ -262,6 +262,68 @@ def test_steps_can_be_created_with_the_documented_environment(pipeline, monkeypa
     assert not failures, failures
 
 
+def test_published_message_id_always_fits_the_service_bus_limit(pipeline, steps, monkeypatch):
+    """The result message ID stays within 128 characters for the largest event the intake schema accepts."""
+    for name, value in STEP_ENVIRONMENT.items():
+        monkeypatch.setenv(name, value)
+    template = steps["publish"]["settings"]["message_id_template"]
+    properties = steps["receive"]["settings"]["json_schema"]["properties"]
+
+    # The largest event the intake schema accepts, for every bounded string field (a maximum length or an enum)
+    event = {}
+    for name, spec in properties.items():
+        if spec.get("type") != "string":
+            continue
+        if "maxLength" in spec:
+            event[name] = "x" * spec["maxLength"]
+        elif "enum" in spec:
+            event[name] = max(spec["enum"], key=len)
+    content = _content({"event": event})
+
+    # The hash the claim writes (real key building) goes where the template reads it
+    claim = _create_step(steps["dedup_claim"])
+    key_hash, _ = claim._build_key(content)
+    content.data[steps["dedup_claim"]["settings"]["output_field"]] = {"status": "claimed", "reason": "new", "key_hash": key_hash}
+
+    # Every placeholder of the template must resolve to something known here; unknown ones fail the test
+    for placeholder in re.findall(r"\{([^{}]+)\}", template):
+        root = placeholder.split(".")[0]
+        assert root in ("event", "dedup", "executor_id", "id"), f"template placeholder '{placeholder}' is not covered by this test"
+        if root == "event":
+            assert placeholder.split(".", 1)[1] in event, f"'{placeholder}' has no length bound in the intake schema"
+    for identifier in ("canonical_id", "unique_id", "filename"):
+        setattr(content.id, identifier, "x" * 128)  # a Service Bus message id is at most 128 characters
+
+    publish = _create_step(steps["publish"])
+    message_id = publish._format_template(template, content)
+
+    assert 0 < len(message_id) <= 128, f"message id of {len(message_id)} characters: '{template}' can exceed the Service Bus limit"
+    assert "unknown" not in message_id  # no placeholder was left unresolved
+
+
+def test_message_id_template_follows_the_dedup_key(steps):
+    """The result message ID is the dedup key hash, so a repeated event version is one message for the output queue."""
+    assert steps["publish"]["settings"]["message_id_template"] == "{dedup.key_hash}"
+    assert steps["dedup_claim"]["settings"]["output_field"] == "dedup"
+
+
+def test_documentation_states_that_a_failed_assessment_is_not_redelivered():
+    readme = (SAMPLE_DIR / "README.md").read_text(encoding="utf-8")
+    pipeline_text = PIPELINE_PATH.read_text(encoding="utf-8")
+    assert "is not redelivered" in readme and "NOT redelivered" in pipeline_text
+    assert "assessment unavailable" in readme and "Alert on failed executions" in readme
+    assert "the message is redelivered after the lease" not in readme
+    assert "the message is redelivered" not in pipeline_text.replace("NOT redelivered", "")
+
+
+def test_documented_dedup_demo_uses_another_message_id():
+    """A resend with the same message ID is discarded by queue duplicate detection before the pipeline sees it."""
+    readme = (SAMPLE_DIR / "README.md").read_text(encoding="utf-8")
+    assert "different `--message-id`" in readme
+    assert "duplicate detection" in readme and "same** message ID" in readme
+    assert "Send the same file twice" not in readme
+
+
 # ---------------------------------------------------------------------------
 # AC-07: agents, sample event, helper templates
 # ---------------------------------------------------------------------------

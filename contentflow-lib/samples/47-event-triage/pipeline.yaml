@@ -307,7 +307,13 @@ pipeline:
         timeout_seconds: 90
         max_retries: 2
         timeout_secs: 240
-        continue_on_error: false       # a failed assessment fails the run; the message is redelivered
+        # A failed assessment fails the run: no result message is sent and the dedup claim is never
+        # completed (it expires after lease_seconds). The Service Bus message is NOT redelivered:
+        # the source worker completes it as soon as it queues the processing task, and the
+        # processing worker treats a run that ends "failed" as done and deletes the task (no retry).
+        # Alert on failed executions, or set continue_on_error: true and add steps that publish an
+        # "assessment unavailable" result (see README.md, design notes).
+        continue_on_error: false
 
     # Deterministic guard (code, not a model): never High confidence when evidence is missing.
     - id: confidence_guard
@@ -327,7 +333,10 @@ pipeline:
         message_format: "json"
         content_field: "assessment"                          # send the assessment only
         correlation_id_field: "event.id"                     # the event id correlates result and event
-        message_id_template: "{event.id}-{event.last_modified}"
+        # The message ID is the dedup key hash (a fixed-length SHA-256 hex string written by dedup_claim
+        # to data.dedup.key_hash): it is the same for the same event id and last-modified time, and it
+        # always fits the Service Bus limit of 128 characters. The event id is the correlation id.
+        message_id_template: "{dedup.key_hash}"
         subject_template: "{assessment.decision}"
         application_property_fields: "event.id,event.severity"
         application_properties:
