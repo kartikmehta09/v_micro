@@ -9,6 +9,8 @@
 
 > **Intelligent, scalable content processing pipelines powered by Azure AI and orchestrated by Microsoft Agent Framework**
 
+> **About this copy:** this repository extends upstream ContentFlow with generic capabilities for event-driven pipelines (Azure Service Bus, Foundry prompt agents, HTTP calls with managed identity, deduplication, templates). See [FORK_FEATURES.md](FORK_FEATURES.md) for the list of additional features.
+
 [![Azure](https://img.shields.io/badge/Azure-Powered-0078D4?logo=microsoft-azure)](https://azure.microsoft.com)
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12+-3776ab?logo=python)](https://www.python.org)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.8+-3178c6?logo=typescript)](https://www.typescriptlang.org)
