@@ -15,7 +15,7 @@ Start here, then follow the links to each feature's README, sample, and specific
 | 5 | Cosmos DB dedup step | Run an external side effect once per business key (claim with a lease, then complete) | `cosmos_db_dedup`, Cosmos NoSQL connector write support | Executor docstring; Sample 47 |
 | 6 | Template renderer | Build query text, request bodies, and notifications from item fields in a sandboxed Jinja2 template, with HTML escaping and a defang filter | `template_renderer`, `utils/defang.py` | Executor docstring; Sample 47 |
 | 7 | Designer fixes | The Pipeline Builder opens pipelines saved without a canvas (for example created by a script); the dedup step shows as a normal step, not a loop | `contentflow-web/src/components/PipelineBuilder.tsx`, `pipelineYamlConverter.ts`, `executor_catalog.yaml` | `spec/work-items/SPEC-20261117-mariofonteles-designer-yaml-load/` |
-| 8 | Deploy from a clean clone | Images build without manual dependency fixes; `azd deploy` works on Windows; model deployments are configurable | `contentflow-lib/constraints-agent-framework.txt`, Dockerfiles, `azure.yaml`, `infra/scripts/post-deploy-api.ps1`, `infra/bicep/modules/ai-foundry.bicep` | [infra README](infra/README.md) |
+| 8 | Deploy from a clean clone | Images build without manual dependency fixes; `azd deploy` works on Windows, Linux, and macOS; model deployments are configurable | `contentflow-lib/constraints-agent-framework.txt`, Dockerfiles, `.dockerignore`, `azure.yaml`, `infra/scripts/post-deploy-api.ps1`, `infra/bicep/modules/ai-foundry.bicep` | [infra README](infra/README.md) |
 | 9 | Fan-in single-item fix | `fan_in_aggregator` accepts a single item as well as lists | `executors/fan_in_aggregator.py` | — |
 | 10 | Event-triage sample and helper scripts | A composed reference pipeline (classifier agent, conditional evidence branches, assessment agent, deterministic guard, Service Bus output) and scripts to publish a pipeline and send a test message without the web UI | `contentflow-lib/samples/47-event-triage/`, `infra/scripts/publish_pipeline.py`, `infra/scripts/send_service_bus_message.py` | [Sample 47](contentflow-lib/samples/47-event-triage/README.md) |
 
@@ -68,6 +68,7 @@ All new executors are registered in `contentflow-lib/executor_catalog.yaml`, so 
 
 - `contentflow-lib/constraints-agent-framework.txt` pins the `agent-framework` packages to the versions in `uv.lock`; both Dockerfiles install with it. Without it, pip cannot resolve `agent-framework==1.0.0` from a clean cache (an upstream issue).
 - `azure.yaml` builds all three images remotely in Azure Container Registry and runs the API post-deploy hook with PowerShell on Windows and `sh` elsewhere, so `azd up` works without Docker Desktop or Git Bash.
+- The root `.dockerignore` keeps virtual environments, caches, `node_modules`, and local `.env` files out of the build context at any depth, so remote builds upload only the sources (about 28 MB instead of about 0.9 GB with a local `.venv`) and work on Linux and macOS, where azd's packer cannot archive a virtual environment's symlinks.
 - The Foundry model deployments are a parameter, so a region without quota for the defaults (`gpt-4.1-mini`, `gpt-4.1`) can use other models: `azd env set AI_MODEL_DEPLOYMENTS '<JSON array>'` (azd 1.23.4 or later; unset or `[]` keeps the defaults). See the infra README for an example.
 - In AI Landing Zone mode the container registry has public access disabled; if a remote build cannot reach it, set `remoteBuild: false` and build from a machine with Docker and network access to the registry.
 
@@ -85,7 +86,7 @@ All new executors are registered in `contentflow-lib/executor_catalog.yaml`, so 
 4. Evidence branches run in parallel, each gated by a **step `condition`** on the category; a baseline branch always runs. Each branch builds its query with `template_renderer` and calls Graph or Log Analytics with `http_request`.
 5. `fan_in_aggregator` joins the branches; a template step builds one evidence block.
 6. An **assessment** `foundry_agent` returns a structured result; a template step applies a deterministic guard.
-7. `azure_service_bus_output` publishes the result (correlation ID = event ID) for downstream consumers, and `cosmos_db_dedup` completes the claim.
+7. `azure_service_bus_output` publishes the result (correlation ID = event ID; message ID = the dedup key hash, so it always fits the 128-character limit) for downstream consumers, and `cosmos_db_dedup` completes the claim.
 
 Agents in the sample have no tools: evidence collection is deterministic and lives in the pipeline. Add an event type by adding one branch.
 
@@ -115,7 +116,7 @@ The sample reads every address from environment variables (`${ENV_VAR}` as a who
 |---|---|---|
 | Edge-level conditions (`to: [{target, condition}]`) are parsed but never built (upstream) | Sample 44 and the conditional examples in `PARALLEL_WORKFLOWS_GUIDE.md` do not run | Route with the per-step `condition` setting, as sample 47 does |
 | A join whose branches send different shapes (one a single item, another a list) has no matching `fan_in_aggregator` handler | The run fails with `cannot handle message of type list` | Keep every branch's output the same shape (step conditions pass items through unchanged, so routed branches stay consistent) |
-| The processing worker does not retry a run that ends `failed`, and the source message is already settled | A failed run is lost silently | Alert on failed executions; design pipelines to always publish a result (for example "evidence incomplete") |
+| The processing worker does not retry a run that ends `failed`, and the source message is already settled | A failed run is lost silently | Alert on failed executions; or let a failing step continue and publish an "unavailable" result so consumers always get a message (sample 47 README explains the trade-off) |
 | The worker's queue visibility timeout is 300 s and is not extended | A run longer than 300 s is dispatched again | Keep runs well under 300 s; `cosmos_db_dedup` protects side effects |
 | `http_request` calls one fixed address per step | No per-item paths or callback addresses from messages; query text needs a template helper step | Build filters and KQL in `template_renderer`; use a relay Logic App for per-message addresses |
 | The designer lists `http_request` under Transform only | No visible output option for calling a Logic App at the end of a pipeline | Use `http_request` as the last step anyway; it works as an output |

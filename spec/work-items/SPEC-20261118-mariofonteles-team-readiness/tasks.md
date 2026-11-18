@@ -19,7 +19,7 @@
 ## Conductor — `main`
 - [x] T011 `FORK_FEATURES.md` at the root and a link from `README.md` (FR-010; AC-11)
 - [x] T012 Merge the four branches into `main` (`--no-ff`), resolve conflicts, run the full library suite and `az bicep build`
-- [ ] T013 Fresh-context pre-review, engagement-term scan, memory update
+- [x] T013 Fresh-context pre-review, engagement-term scan, memory update
 
 ## AC evidence
 
@@ -37,4 +37,4 @@
 | AC-10 | `e092d37`: `tests/test_send_service_bus_message.py` 40 passed (message properties, unchanged body, invalid JSON, dry run sends nothing) |
 | AC-11 | `bf90014`: `FORK_FEATURES.md` at the root, linked from `README.md` |
 
-Full library suite on `main` after the four merges: 893 passed, 1 failed (`test_csv_extractor.py::test_tsv_delimiter`, known upstream baseline); `az bicep build` on `infra/bicep/main.bicep` exit 0 with the pre-existing warnings only.
+Pre-review (fresh context): no CRITICAL; one HIGH (`.dockerignore` let a nested `.venv` into the remote build context, `9e1fc56`) and three sample findings (failure behavior, message ID length, dedup demo, `e07795e`) fixed. Full library suite on `main` after the review fixes: 897 passed, 1 failed (`test_csv_extractor.py::test_tsv_delimiter`, known upstream baseline); `az bicep build` on `infra/bicep/main.bicep` exit 0 with the pre-existing warnings only.
