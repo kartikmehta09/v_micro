@@ -21,6 +21,9 @@ param location string = resourceGroup().location
 @description('Location for AI Foundry resources')
 param foundryLocation string
 
+@description('Optional: Model deployments of the AI Foundry account as an array (azd: AI_MODEL_DEPLOYMENTS, a JSON array). Each item: { name, model: { format, name, version }, sku: { name, capacity } }. Empty or unset keeps the default gpt-4.1-mini and gpt-4.1 (GlobalStandard, capacity 100). See infra/README.md.')
+param aiModelDeployments array = []
+
 @description('ID of the user running the deployment')
 param principalId string = ''
 
@@ -650,12 +653,43 @@ module containerAppsEnvironment 'modules/container-apps-environment.bicep' = {
 }
 
 // ========== AI FOUNDRY HUB AND PROJECT ==========
+// Default model deployments, used when aiModelDeployments is empty. Keep it equal to the
+// default of the aiModelDeployments parameter in modules/ai-foundry.bicep.
+var defaultAiModelDeployments = [
+  {
+    model: {
+      format: 'OpenAI'
+      name: 'gpt-4.1-mini'
+      version: '2025-04-14'
+    }
+    name: 'gpt-4.1-mini'
+    sku: {
+      capacity: 100
+      name: 'GlobalStandard'
+    }
+  }
+  {
+    model: {
+      format: 'OpenAI'
+      name: 'gpt-4.1'
+      version: '2025-04-14'
+    }
+    name: 'gpt-4.1'
+    sku: {
+      capacity: 100
+      name: 'GlobalStandard'
+    }
+  }
+]
+var effectiveAiModelDeployments = empty(aiModelDeployments) ? defaultAiModelDeployments : aiModelDeployments
+
 module aiFoundry 'modules/ai-foundry.bicep' = {
   name: 'aiFoundry-${resourceToken}'
   params: {
     aiFoundryBaseName: substring('aif${resourceToken}', 0, 12)
     roleAssignedManagedIdentityPrincipalIds: [userAssignedIdentity.outputs.principalId]
     location: foundryLocation
+    aiModelDeployments: effectiveAiModelDeployments
     tags: tags
   }
 }

@@ -713,7 +713,7 @@ Each module is a reusable component:
 
 ## Scripts
 
-All scripts are bash scripts designed to run as azd hooks.
+All scripts are bash scripts designed to run as azd hooks. The API post-deploy hook also has a PowerShell variant (`post-deploy-api.ps1`) that azd runs on Windows.
 
 ### Hook Execution Order
 
@@ -733,7 +733,7 @@ All scripts are bash scripts designed to run as azd hooks.
    - Validates infrastructure exists
 
 5. **Service Deployment** (azd deploy)
-   - Builds Docker images locally (requires Docker daemon running on the machine executing `azd`)
+   - Builds the container images remotely in Azure Container Registry (`remoteBuild: true` in `azure.yaml`, so no local Docker daemon is needed; see [Deploying from Windows](#deploying-from-windows))
    - Pushes to ACR (via public endpoint in `basic` mode, via private endpoint in `ailz-integrated` mode — must be executed from within the AI LZ VNet, e.g. from the JumpBox VM)
    - Updates Container Apps
 
@@ -850,6 +850,49 @@ az resource list \
 # Get service URLs
 azd env get-values
 ```
+
+---
+
+## Deploying from Windows
+
+`azure.yaml` is set up so that `azd deploy` (and `azd up`) works on Windows without Docker Desktop or Git Bash:
+
+- **Remote builds.** Each service (`api`, `worker`, `web`) has `remoteBuild: true` in its `docker` section, so azd builds the image in Azure Container Registry instead of on your machine. No local Docker daemon is needed. To build locally instead, set `remoteBuild: false` for the service.
+- **PowerShell hook.** The API `postdeploy` hook has a `windows` variant that runs `infra/scripts/post-deploy-api.ps1` with PowerShell 7 (`pwsh`, for example `winget install Microsoft.PowerShell`) and a `posix` variant that runs `post-deploy-api.sh`. Both print the same output.
+- **`ailz-integrated` mode.** The registry has public network access disabled, so run `azd deploy` from a machine that can reach its private endpoint (for example the JumpBox VM). Remote builds have not been validated against a private-only registry; if the remote build cannot use the registry, set `remoteBuild: false` for the services and build with Docker from that machine.
+
+The images install the library with a pip constraints file; see [Refreshing the agent-framework constraints file](#refreshing-the-agent-framework-constraints-file).
+
+---
+
+## Overriding the Model Deployments
+
+By default `azd provision` creates two Microsoft Foundry model deployments, `gpt-4.1-mini` and `gpt-4.1` (both `GlobalStandard`, capacity 100, model version `2025-04-14`). Provisioning fails in a region or subscription without quota for them. To create different deployments, set the `AI_MODEL_DEPLOYMENTS` azd environment variable to a JSON array before `azd provision`. The array replaces the defaults entirely:
+
+```bash
+azd env set AI_MODEL_DEPLOYMENTS '[{"name":"gpt-4.1-mini","model":{"format":"OpenAI","name":"gpt-4.1-mini","version":"2025-04-14"},"sku":{"name":"GlobalStandard","capacity":50}},{"name":"gpt-4.1","model":{"format":"OpenAI","name":"gpt-4.1","version":"2025-04-14"},"sku":{"name":"GlobalStandard","capacity":30}}]'
+azd provision
+```
+
+- Each item has `name` (the deployment name), `model` (`format`, `name`, `version`) and `sku` (`name`, `capacity`). Use a model, version, SKU (for example `GlobalStandard`, `DataZoneStandard` or `Standard`) and capacity that the Foundry region (`AZURE_AI_FOUNDRY_LOCATION`) offers for your subscription.
+- Pipelines and agents refer to deployments by name (for example `gpt-4.1`). Keep these names, or update the `deployment_name` settings of your pipelines.
+- Unset or `[]` keeps the defaults. To go back to the defaults, run `azd env unset AI_MODEL_DEPLOYMENTS --force`; an empty string is rejected by azd.
+- Needs azd 1.23.4 or later (earlier versions do not substitute environment values into array parameters). In PowerShell use PowerShell 7 (`pwsh`); Windows PowerShell 5.1 passes quotes to native commands differently.
+
+---
+
+## Refreshing the agent-framework constraints file
+
+`contentflow-lib/constraints-agent-framework.txt` pins the `agent-framework*` packages to the versions in `contentflow-lib/uv.lock`. The API and worker Dockerfiles install with `pip install -c <file>` because `pip` cannot resolve the pre-release subpackages that `agent-framework==1.0.0` needs (it skips pre-releases), while `uv` can. Refresh the file whenever `uv.lock` changes the agent-framework versions (for example after `uv lock`). From `contentflow-lib`, run this Python snippet and replace the pin lines of the file with its output, keeping the header comment:
+
+```python
+import re, pathlib
+text = pathlib.Path("uv.lock").read_text(encoding="utf-8")
+pins = re.findall(r'^\[\[package\]\]\nname = "(agent-framework[^"]*)"\nversion = "([^"]+)"', text, re.M)
+print("\n".join(f"{n}=={v}" for n, v in sorted(pins)))
+```
+
+Then rebuild the images (`azd deploy`) to confirm that `pip` still resolves.
 
 ---
 

@@ -22,12 +22,19 @@ services:
       path: ./Dockerfile
       context: ..
       target: ""
-    hooks:
-      postdeploy:
-        shell: sh
-        run: ../infra/scripts/post-deploy-api.sh
-        continueOnError: false
       remoteBuild: true
+    hooks:
+      # Platform variants: PowerShell on Windows (no Git Bash needed), sh elsewhere.
+      # With windows/posix set, shell/run/continueOnError belong inside each variant.
+      postdeploy:
+        windows:
+          shell: pwsh
+          run: ../infra/scripts/post-deploy-api.ps1
+          continueOnError: false
+        posix:
+          shell: sh
+          run: ../infra/scripts/post-deploy-api.sh
+          continueOnError: false
 
   # ContentFlow Worker - Container App
   worker:
@@ -38,6 +45,7 @@ services:
       path: ./Dockerfile
       context: ..
       target: ""
+      remoteBuild: true
 
   # ContentFlow Web - Container App
   web:
@@ -48,6 +56,7 @@ services:
       path: ./Dockerfile
       context: ..
       target: ""
+      remoteBuild: true
     
 # Global hooks
 # hooks:
