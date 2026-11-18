@@ -1,0 +1,196 @@
+# Event Triage Sample
+
+A customer-neutral **security-event triage** pipeline that composes the generic executors of this copy of ContentFlow into one event-driven pattern:
+
+```text
+Service Bus event
+  -> dedup claim (event id + last modified)
+  -> classifier agent (identity | mailbox | endpoint | other)
+  -> fan-out ----> baseline branch      (always runs)       similar closed events
+               +-> identity branch      (step condition)    Graph user profile and sign-ins
+               +-> mailbox branch       (step condition)    mailbox audit in Log Analytics
+               +-> endpoint branch      (step condition)    process events in Log Analytics
+  -> join (fan_in_aggregator)
+  -> one evidence block (skipped sources are marked not_needed)
+  -> assessment agent (ESCALATE or CLOSE, confidence, rationale, missing_evidence)
+  -> deterministic confidence guard (code, not a model)
+  -> Service Bus result (correlation id = event id)
+  -> dedup complete
+```
+
+It shows how to:
+
+- intake events with content checks (required fields and a JSON schema) that dead-letter bad messages;
+- make a side effect happen once per business key (`cosmos_db_dedup`: claim, then complete after the send);
+- call versioned Foundry prompt agents "as code" (`foundry_agent`), with agents that have **no tools**;
+- collect evidence deterministically with `http_request` (Microsoft Graph and Log Analytics, Entra managed identity), with queries built in `template_renderer` helper steps;
+- route by category with **step conditions**, fan out in parallel and join;
+- keep a rule that must always hold (no `High` confidence when evidence is missing) in code instead of in a prompt.
+
+The Graph and Log Analytics queries are illustrative. They were not run against live services when this sample was written: adapt the tables, fields, and time windows to your environment.
+
+## Files
+
+| File | Purpose |
+|---|---|
+| `pipeline.yaml` | The pipeline (a single `pipeline:` mapping, the form `publish_pipeline.py` and the ContentFlow API store) |
+| `agents/event-classifier.yaml` | Classifier agent definition (strict output schema, no tools) |
+| `agents/event-assessment.yaml` | Assessment agent definition (strict output schema, no tools) |
+| `sample-event.json` | A synthetic test event (`contoso.example` names and documentation IP addresses) |
+
+## Prerequisites
+
+- A deployment of this copy with the Service Bus connector enabled (see `infra/README.md`): an input queue and an output queue, and the ContentFlow API and worker.
+- An Azure Cosmos DB for NoSQL database and container for the dedup records (partition key `/id`). Records are kept until deleted; to expire them set `ttl_seconds` on `dedup_claim` and enable time to live on the container.
+- A Microsoft Foundry project with two model deployments that the agent definitions name (edit `model` in the definitions to match your deployments).
+- A Log Analytics workspace with the tables the queries read (the queries tolerate a missing table, see below).
+- Sign in with the Azure CLI (`az login`) for the scripts. The worker uses its managed identity.
+
+Roles the worker identity needs (examples; grant the least that works):
+
+| Service | Role or permission |
+|---|---|
+| Service Bus input queue | Azure Service Bus Data Receiver |
+| Service Bus output queue | Azure Service Bus Data Sender |
+| Cosmos DB dedup container | A data-plane role that can create and replace documents (for example Cosmos DB Built-in Data Contributor) |
+| Foundry project | A role that allows invoking agents (for example Azure AI User) |
+| Log Analytics workspace | Log Analytics Reader |
+| Microsoft Graph | Application permissions `User.Read.All` and `AuditLog.Read.All` (sign-in logs also need the matching Microsoft Entra licensing) |
+
+The identity that sends the test event needs Azure Service Bus Data Sender; the one that publishes agents needs a role that allows creating agent versions on the project.
+
+### Environment variables
+
+Every address and identifier of the pipeline comes from an environment variable on the API and worker (and in `contentflow-lib/samples/.env` for local runs).
+
+| Variable | Meaning |
+|---|---|
+| `SERVICE_BUS_FULLY_QUALIFIED_NAMESPACE` | Service Bus namespace, for example `example-namespace.servicebus.windows.net` |
+| `SERVICE_BUS_INPUT_QUEUE_NAME` | Queue that receives events |
+| `SERVICE_BUS_OUTPUT_QUEUE_NAME` | Queue that receives assessments |
+| `COSMOS_ENDPOINT` | Cosmos DB account endpoint |
+| `COSMOS_DATABASE` | Database that holds the dedup container |
+| `COSMOS_DEDUP_CONTAINER` | Container for the dedup records |
+| `FOUNDRY_PROJECT_ENDPOINT` | `https://<account>.services.ai.azure.com/api/projects/<project>` |
+| `LOG_ANALYTICS_QUERY_URL` | The whole query address, `https://api.loganalytics.azure.com/v1/workspaces/<workspace-id>/query` |
+
+`LOG_ANALYTICS_QUERY_URL` is one variable on purpose: `http_request` resolves a setting that is a **whole** `${ENV_VAR}` and rejects a placeholder inside a longer string, so `.../workspaces/${WORKSPACE_ID}/query` cannot be used. The Microsoft Graph addresses are the public `https://graph.microsoft.com/v1.0/...` endpoints and are written in the pipeline; change them for a sovereign cloud.
+
+## 1. Publish the agents
+
+Dry run first. It validates the definitions offline and calls no service. From the repository root:
+
+```bash
+uv run --project contentflow-lib python infra/scripts/publish_foundry_agents.py \
+  --definitions contentflow-lib/samples/47-event-triage/agents --dry-run
+```
+Expected: `valid event-assessment (...)` and `valid event-classifier (...)`. Then publish for real:
+
+```bash
+uv run --project contentflow-lib python infra/scripts/publish_foundry_agents.py \
+  --definitions contentflow-lib/samples/47-event-triage/agents \
+  --project-endpoint "$FOUNDRY_PROJECT_ENDPOINT"
+```
+
+```powershell
+uv run --project contentflow-lib python infra/scripts/publish_foundry_agents.py `
+  --definitions contentflow-lib/samples/47-event-triage/agents `
+  --project-endpoint $env:FOUNDRY_PROJECT_ENDPOINT
+```
+
+Each run prints `published <name> version <n>`. Set the printed versions as `agent_version` of the steps `classify` and `assess` in `pipeline.yaml`: the pipeline then keeps behaving the same until you choose to move it.
+
+## 2. Publish the pipeline and create a vault
+
+`infra/scripts/publish_pipeline.py` validates the YAML offline, then creates or updates the pipeline **by name** through the ContentFlow API, and can create a vault bound to it.
+
+```bash
+# Validate only: reads the file, calls nothing
+uv run --project contentflow-lib python infra/scripts/publish_pipeline.py \
+  --file contentflow-lib/samples/47-event-triage/pipeline.yaml --dry-run
+
+# Create or update the pipeline and create the vault
+export CONTENTFLOW_API_URL="https://<contentflow-api-host>"
+uv run --project contentflow-lib python infra/scripts/publish_pipeline.py \
+  --file contentflow-lib/samples/47-event-triage/pipeline.yaml \
+  --vault event-triage --vault-description "Security event triage"
+```
+
+```powershell
+$env:CONTENTFLOW_API_URL = "https://<contentflow-api-host>"
+uv run --project contentflow-lib python infra/scripts/publish_pipeline.py `
+  --file contentflow-lib/samples/47-event-triage/pipeline.yaml `
+  --vault event-triage --vault-description "Security event triage"
+```
+
+The script prints the pipeline id and the vault id. `CONTENTFLOW_API_URL` (or `--api-url`) is the address of the API host, the value `azd env get-value API_ENDPOINT` prints; the script adds the `/api` route prefix. The default ContentFlow deployment has no authentication of its own (the API is reachable only inside the network). If you put authentication in front of it, set `CONTENTFLOW_API_TOKEN` and the script sends it as a bearer token (it never prints it). Open the pipeline in the designer: it builds the canvas from the YAML.
+
+The vault drives the worker: it polls the input queue, completes each message after the processing task is queued, and runs the pipeline. Run workers for this pipeline with `QUEUE_MAX_MESSAGES=1`: the dedup claim holds a lease (`lease_seconds: 240`) that, plus the delay between receiving a message and the claim, must stay below the worker's queue visibility timeout (300 seconds by default). Keep the claim-to-complete time (two agent calls and the evidence calls) below the lease.
+
+## 3. Send a test event
+
+```bash
+uv run --project contentflow-lib python infra/scripts/send_service_bus_message.py \
+  --namespace "$SERVICE_BUS_FULLY_QUALIFIED_NAMESPACE" \
+  --queue "$SERVICE_BUS_INPUT_QUEUE_NAME" \
+  --file contentflow-lib/samples/47-event-triage/sample-event.json \
+  --message-id EVT-20260101-0001 --correlation-id EVT-20260101-0001 --dry-run
+```
+
+`--dry-run` prints the message properties only (no body) and sends nothing. Remove it to send. Without `--namespace` the script reads `SERVICE_BUS_FULLY_QUALIFIED_NAMESPACE`. Send the same file twice to see the dedup: the second event is a duplicate and leaves the pipeline at `dedup_claim`. Change `last_modified` to make it a new event.
+
+The result arrives on the output queue as a JSON message (`decision`, `confidence`, `rationale`, `missing_evidence`), with the event id as correlation id, the decision as subject, and `event_id` and `event_severity` as application properties.
+
+## How routing works
+
+Routing uses the **per-step `condition` setting**, which every executor has: a step whose condition is false, or cannot be resolved, is skipped and passes the item through unchanged.
+
+| Branch | Runs when | Fields it writes |
+|---|---|---|
+| baseline | always (no condition) | `baseline_query`, `baseline_result` |
+| identity | `data.triage.category in ['identity', 'mailbox'] and data.event.user is_not_empty` | `identity_filter`, `identity_user_result`, `identity_signin_result` |
+| mailbox | `data.triage.category == 'mailbox' and data.event.user is_not_empty` | `mailbox_query`, `mailbox_result` |
+| endpoint | `data.triage.category == 'endpoint' and data.event.hostname is_not_empty` | `endpoint_query`, `endpoint_result` |
+
+- **Fan-out** is one `parallel` edge from `classify` to the first step of each branch. Each branch is a chain: a `template_renderer` helper that builds the Graph filter or the KQL text, then the `http_request` step(s). The helper and the request of a branch carry the same condition.
+- **Baseline.** The baseline branch has no condition, so every event gets at least the baseline evidence.
+- **Unknown category.** `other`, a category the pipeline does not route, an absent `data.triage` (the classifier failed: it runs with `continue_on_error: true` and `fail_pipeline_on_error: false`), or an empty category make every condition false: only the baseline runs, and the evidence block says `category: unknown`.
+- **Join.** One `join` edge (`wait_strategy: all`) from the last step of every branch to a `fan_in_aggregator`. A skipped branch still passes the item on, so the join always receives every branch. The aggregator merges the copies by content id and keeps the first value of each top-level field, so **each branch must write its own top-level fields** (as above); two branches writing different keys of the same top-level object would lose one.
+- **Evidence block.** `build_evidence` writes one text block. A source that was not collected is `not_needed`; one that was tried and failed (`http_request` records the failure and goes on) is `unavailable (<error>)`; anything else is the collected data, cut at 3,000 characters per source.
+
+An automated test (`contentflow-lib/tests/test_sample_event_triage.py`) runs this routing section in process, reading the conditions and edges from `pipeline.yaml`, with local stand-ins for the HTTP calls: no network is used.
+
+### Edge-level conditions do not work
+
+Upstream documents and parses conditional edges (`to: [{target: ..., condition: ...}]`, as in `PARALLEL_WORKFLOWS_GUIDE.md` and the `44-conditional-routing` sample), but the pipeline factory never builds them: the condition is dropped and those pipelines do not run as written. This sample therefore does not use edge conditions. Use step conditions as shown here. (The conditions are plain comparisons joined with `and` / `or`; see the `condition` setting of any executor.)
+
+### Add a new event type
+
+Add one more branch:
+
+1. Add the new value to `category` in both the classifier's `output_schema` (`agents/event-classifier.yaml` and the `classify` step) and its instructions, and publish a new agent version.
+2. Add a helper step (`template_renderer`) and one or more lookup steps (`http_request`), each with the same `condition` (for example `data.triage.category == 'network' and data.event.ips is_not_empty`). Give every step an `output_field` of its own at the **top level** of the item.
+3. Add the helper to the `to` list of the `parallel` edge, add the chain edges, and add the last lookup to the `from` list of the `join` edge.
+4. Add a section for the new field to `build_evidence`.
+5. Validate with `publish_pipeline.py --dry-run`, extend the routing test, then publish.
+
+## Design notes
+
+- **The agents have no tools.** They read only what the pipeline puts in their data blocks. Evidence collection is deterministic and visible in the pipeline: which sources were read, with which query, and what they returned.
+- **Data, not instructions.** `foundry_agent` sends each field as a delimited data block and the agent definitions tell the model never to follow instructions inside a block. Evidence can hold text written by an attacker (command lines, mail subjects), so this matters.
+- **Queries are built by templates.** `http_request` sends a field as it is, so the Graph `$filter` and the KQL are rendered by `template_renderer` steps with `output_format: text`. Quotes and backslashes of event values are escaped in the templates (KQL: `\\` and `\"`; OData: doubled single quotes). Where a table might not exist the KQL uses `union isfuzzy=true (datatable(...)[]), Table`, so a missing table gives an empty result instead of an error.
+- **The guard is code.** `confidence_guard` is a `template_renderer`: when `assessment.missing_evidence` is not empty and the confidence is `High`, it writes `Medium`. The result does not depend on the model following the prompt. It replaces `assessment.confidence`; the rationale still explains the decision.
+- **A classifier failure is not an assessment failure.** A classifier failure only narrows the evidence (baseline only). A failed assessment fails the run, no message is sent, the claim is never completed, and the message is redelivered after the lease.
+- **Completion after the send.** `dedup_complete` runs only when `summary_data.service_bus_output.status == 'sent'`.
+- **Duplicates leave early.** `on_duplicate: drop` removes a duplicate event at `dedup_claim`, so no agent or evidence call is made for it.
+- **Delivery is at least once.** The output message id is `<event id>-<last_modified>`, so a repeated send of the same event version is a duplicate for the output queue when duplicate detection is on.
+
+## Troubleshooting
+
+| Symptom | Check |
+|---|---|
+| `contains a '${' placeholder that is not a whole, resolvable ${ENV_VAR} value` | A variable is not set, or a placeholder is inside a longer string. `LOG_ANALYTICS_QUERY_URL` must be set as the full address |
+| Messages in the dead-letter queue with reason `ContentValidationFailed` | The event misses a required field or breaks the JSON schema in `receive`; the description lists the locations |
+| Every event only has baseline evidence | The classifier failed or returned `other`: look at `triage_run` and the category |
+| An evidence section says `unavailable (HTTP 403)` | The worker identity lacks the role or permission for that source |
+| The event is processed twice | The `last_modified` changed (a new key), or the lease (`lease_seconds`) expired before `dedup_complete` ran |
