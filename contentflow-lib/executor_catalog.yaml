@@ -6268,7 +6268,7 @@ executor_catalog:
     module_path: contentflow.executors.cosmos_db_dedup_executor
     class_name: CosmosDBDedupExecutor
     tags: [dedup, idempotency, lease, cosmos, azure, nosql, side-effect, control_flow]
-    category: "control_flow"
+    category: "utility"
     version: "1.0"
 
     settings_schema:
