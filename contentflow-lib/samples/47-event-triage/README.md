@@ -137,7 +137,18 @@ uv run --project contentflow-lib python infra/scripts/send_service_bus_message.p
   --message-id EVT-20260101-0001 --correlation-id EVT-20260101-0001 --dry-run
 ```
 
-`--dry-run` prints the message properties only (no body) and sends nothing. Remove it to send. Without `--namespace` the script reads `SERVICE_BUS_FULLY_QUALIFIED_NAMESPACE`. Send the same file twice to see the dedup: the second event is a duplicate and leaves the pipeline at `dedup_claim`. Change `last_modified` to make it a new event.
+`--dry-run` prints the message properties only (no body) and sends nothing. Remove it to send. Without `--namespace` the script reads `SERVICE_BUS_FULLY_QUALIFIED_NAMESPACE`.
+
+To see the dedup, send the same event again **with a different `--message-id`** (or without `--message-id`: the script then generates a new one for each send):
+
+```bash
+uv run --project contentflow-lib python infra/scripts/send_service_bus_message.py \
+  --queue "$SERVICE_BUS_INPUT_QUEUE_NAME" \
+  --file contentflow-lib/samples/47-event-triage/sample-event.json \
+  --message-id EVT-20260101-0001-resend
+```
+
+The second message is a new Service Bus message that carries the same event id and `last_modified`, so `dedup_claim` reports a duplicate and the event leaves the pipeline there. A resend with the **same** message ID never reaches the pipeline: the deployed queues have duplicate detection on by default (a 10-minute window), and the queue discards the repeated message ID before the worker sees it. Change `last_modified` in the file to make the event a new one.
 
 The result arrives on the output queue as a JSON message (`decision`, `confidence`, `rationale`, `missing_evidence`), with the event id as correlation id, the decision as subject, and `event_id` and `event_severity` as application properties.
 
@@ -180,10 +191,12 @@ Add one more branch:
 - **Data, not instructions.** `foundry_agent` sends each field as a delimited data block and the agent definitions tell the model never to follow instructions inside a block. Evidence can hold text written by an attacker (command lines, mail subjects), so this matters.
 - **Queries are built by templates.** `http_request` sends a field as it is, so the Graph `$filter` and the KQL are rendered by `template_renderer` steps with `output_format: text`. Quotes and backslashes of event values are escaped in the templates (KQL: `\\` and `\"`; OData: doubled single quotes). Where a table might not exist the KQL uses `union isfuzzy=true (datatable(...)[]), Table`, so a missing table gives an empty result instead of an error.
 - **The guard is code.** `confidence_guard` is a `template_renderer`: when `assessment.missing_evidence` is not empty and the confidence is `High`, it writes `Medium`. The result does not depend on the model following the prompt. It replaces `assessment.confidence`; the rationale still explains the decision.
-- **A classifier failure is not an assessment failure.** A classifier failure only narrows the evidence (baseline only). A failed assessment fails the run, no message is sent, the claim is never completed, and the message is redelivered after the lease.
+- **A classifier failure is not an assessment failure.** A classifier failure only narrows the evidence (baseline only). A failed assessment ends the run as failed: **no result message is sent and the message is not redelivered**. The source worker completes the Service Bus message as soon as it queues the processing task, and the processing worker treats a run that ends `failed` as done and deletes the task (no retry). The dedup claim is never completed; it simply expires after `lease_seconds`, and only then can the same event be processed again (if it is sent again). Two ways to handle it:
+  - **Alert on failed executions** (the default of this sample): the failure is visible and loud, and a downstream consumer gets no message for that event, so something must watch for the gap.
+  - **Publish an "assessment unavailable" result**: set `continue_on_error: true` (and `fail_pipeline_on_error: false`) on `assess`, then add steps that run only when `assessment_run.status == 'failed'` and write a fixed assessment (for example `ESCALATE`, `Low`, with `missing_evidence: ["assessment unavailable"]`) before `publish`. Consumers always get a message, and failing safe means a human sees the event. The trade-off: the failure now looks like a normal result and `dedup_complete` completes the claim, so keep the `assessment_unavailable` marker visible (for example in `rationale`) and still alert on `assessment_run.status`.
 - **Completion after the send.** `dedup_complete` runs only when `summary_data.service_bus_output.status == 'sent'`.
 - **Duplicates leave early.** `on_duplicate: drop` removes a duplicate event at `dedup_claim`, so no agent or evidence call is made for it.
-- **Delivery is at least once.** The output message id is `<event id>-<last_modified>`, so a repeated send of the same event version is a duplicate for the output queue when duplicate detection is on.
+- **The result message ID is fixed-length.** The output message ID is the dedup key hash (`{dedup.key_hash}`, 64 hexadecimal characters), so it always fits the Service Bus limit of 128 characters whatever the event id and `last_modified` are (the intake schema allows 128 and 40 characters). It is the same for the same event id and `last_modified`, so a repeated send of the same event version is a duplicate for the output queue when duplicate detection is on. The event id travels as the correlation id.
 
 ## Troubleshooting
 
@@ -193,4 +206,6 @@ Add one more branch:
 | Messages in the dead-letter queue with reason `ContentValidationFailed` | The event misses a required field or breaks the JSON schema in `receive`; the description lists the locations |
 | Every event only has baseline evidence | The classifier failed or returned `other`: look at `triage_run` and the category |
 | An evidence section says `unavailable (HTTP 403)` | The worker identity lacks the role or permission for that source |
-| The event is processed twice | The `last_modified` changed (a new key), or the lease (`lease_seconds`) expired before `dedup_complete` ran |
+| An event produced no result message | The run failed (look at the failed execution and `assessment_run`): failed runs are not retried and the message is not redelivered. Alert on failed executions, or add an "assessment unavailable" result (see design notes) |
+| The event is processed twice | The `last_modified` changed (a new key), or the claim lease (`lease_seconds`) expired after a failed run and the event was sent again |
+| A resend of the test event never shows up | Queue duplicate detection discards a repeated message ID (10-minute window): send it with a different `--message-id` |
