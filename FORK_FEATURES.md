@@ -16,8 +16,9 @@ Start here, then follow the links to each feature's README, sample, and specific
 | 6 | Template renderer | Build query text, request bodies, and notifications from item fields in a sandboxed Jinja2 template, with HTML escaping and a defang filter | `template_renderer`, `utils/defang.py` | Executor docstring; Sample 47 |
 | 7 | Designer fixes | The Pipeline Builder opens pipelines saved without a canvas (for example created by a script); the dedup step shows as a normal step, not a loop | `contentflow-web/src/components/PipelineBuilder.tsx`, `pipelineYamlConverter.ts`, `executor_catalog.yaml` | `spec/work-items/SPEC-20261117-mariofonteles-designer-yaml-load/` |
 | 8 | Deploy from a clean clone | Images build without manual dependency fixes; `azd deploy` works on Windows, Linux, and macOS; model deployments are configurable | `contentflow-lib/constraints-agent-framework.txt`, Dockerfiles, `.dockerignore`, `azure.yaml`, `infra/scripts/post-deploy-api.ps1`, `infra/bicep/modules/ai-foundry.bicep` | [infra README](infra/README.md) |
-| 9 | Fan-in single-item fix | `fan_in_aggregator` accepts a single item as well as lists | `executors/fan_in_aggregator.py` | — |
+| 9 | Fan-in fixes | `fan_in_aggregator` accepts a single item, a flat list, and branches that send different shapes | `executors/fan_in_aggregator.py` | — |
 | 10 | Event-triage sample and helper scripts | A composed reference pipeline (classifier agent, conditional evidence branches, assessment agent, deterministic guard, Service Bus output) and scripts to publish a pipeline and send a test message without the web UI | `contentflow-lib/samples/47-event-triage/`, `infra/scripts/publish_pipeline.py`, `infra/scripts/send_service_bus_message.py` | [Sample 47](contentflow-lib/samples/47-event-triage/README.md) |
+| 11 | Conditions on connections | Route each item to the branches whose condition it meets, with the condition written once on the connection (first match or every match, plus a default); joins after conditional branches still fire; the designer shows and edits the conditions | `pipeline/_routing.py`, `pipeline/pipeline_factory.py`, `executors/base.py`, `contentflow-web/src/components/EdgeConditionDialog.tsx`, `pipelineYamlConverter.ts` | [Sample 44](contentflow-lib/samples/44-conditional-routing/README.md), [guide](contentflow-lib/samples/PARALLEL_WORKFLOWS_GUIDE.md), Sample 47 |
 
 All new executors are registered in `contentflow-lib/executor_catalog.yaml`, so they appear in the API and the designer.
 
@@ -72,9 +73,9 @@ All new executors are registered in `contentflow-lib/executor_catalog.yaml`, so 
 - The Foundry model deployments are a parameter, so a region without quota for the defaults (`gpt-4.1-mini`, `gpt-4.1`) can use other models: `azd env set AI_MODEL_DEPLOYMENTS '<JSON array>'` (azd 1.23.4 or later; unset or `[]` keeps the defaults). See the infra README for an example.
 - In AI Landing Zone mode the container registry has public access disabled; if a remote build cannot reach it, set `remoteBuild: false` and build from a machine with Docker and network access to the registry.
 
-## 9. Fan-in single-item fix
+## 9. Fan-in fixes
 
-`fan_in_aggregator` raised `NotImplementedError` when its input was a single item or a flat list (for example a join of two branches that each sent one item); it now merges them by item ID. Lists of lists (a join of list-shaped branches, as in vault runs) behave as before.
+`fan_in_aggregator` raised `NotImplementedError` when its input was a single item or a flat list (for example a join of two branches that each sent one item), and failed with `cannot handle message of type list` when one branch sent a single item and another a list. It now merges all of these by item ID. Lists of lists (a join of list-shaped branches, as in vault runs) behave as before. It also ignores the "not routed" batches sent by conditional connections (section 11).
 
 ## 10. Event-triage sample and helper scripts
 
@@ -83,7 +84,7 @@ All new executors are registered in `contentflow-lib/executor_catalog.yaml`, so 
 1. `azure_service_bus_input` receives an event (content checks, dead-lettering).
 2. `cosmos_db_dedup` claims the event.
 3. A **classifier** `foundry_agent` returns the event category from a fixed list (or unknown).
-4. Evidence branches run in parallel, each gated by a **step `condition`** on the category; a baseline branch always runs. Each branch builds its query with `template_renderer` and calls Graph or Log Analytics with `http_request`.
+4. Evidence branches run in parallel, selected by **conditions on the classifier's connections** (category and the entity the branch looks up, written once per branch); a baseline branch always runs. Each branch builds its query with `template_renderer` and calls Graph or Log Analytics with `http_request`.
 5. `fan_in_aggregator` joins the branches; a template step builds one evidence block.
 6. An **assessment** `foundry_agent` returns a structured result; a template step applies a deterministic guard.
 7. `azure_service_bus_output` publishes the result (correlation ID = event ID; message ID = the dedup key hash, so it always fits the 128-character limit) for downstream consumers, and `cosmos_db_dedup` completes the claim.
@@ -96,6 +97,32 @@ Helper scripts (standard library plus the library's Azure SDKs):
 - `infra/scripts/send_service_bus_message.py --namespace <namespace> --queue <queue> --file event.json [--message-id ...] [--correlation-id ...] [--session-id ...] [--count N] [--dry-run]` sends a test message with Microsoft Entra authentication (the identity needs Azure Service Bus Data Sender).
 
 The sample reads every address from environment variables (`${ENV_VAR}` as a whole value; for Log Analytics, `LOG_ANALYTICS_QUERY_URL` holds the full query address, because `http_request` rejects placeholders embedded in a longer URL).
+
+## 11. Conditions on connections
+
+Upstream documented conditions on edges but never built them. They now work:
+
+```yaml
+edges:
+  - from: classify
+    to:
+      - target: baseline              # no condition: every item
+      - target: identity_branch
+        condition: "data.category == 'identity' and data.user is_not_empty"
+      - target: endpoint_branch
+        condition: "data.category in ['endpoint', 'malware']"
+      - target: manual_review
+        condition: default            # items that matched no conditional target
+    type: conditional_parallel        # every match; `conditional` = first match in YAML order
+```
+
+- **Per item:** each item of a batch is evaluated on its own, with the same condition language as the step `condition` (`==`, `!=`, `>`, `in`, `contains`, `starts_with`, `regex_match`, `is_empty`, `is_not_empty`, `and` / `or`; fields `data.*`, `id.*`, `summary_data.*`). A missing field makes `==`, `in` and `is_not_empty` false; an ordering comparison (`>`, `<`) on a missing or non-numeric field fails the run with a sanitized error.
+- **Branches:** the condition is written once on the connection; every later step of the branch only sees the routed items. Step conditions still work and can be combined.
+- **Joins:** a branch that receives no items gets an empty "not routed" batch, which every step passes on without processing (no calls, no side effects), so a `fan_in_aggregator` join after conditional branches still fires and merges only the routed items. An item with no match and no default does not continue.
+- **Validation at build time:** a missing `target`, an invalid condition, two defaults, a first-match target without a condition, a duplicate target, conditions on a join edge, or a second conditional edge from the same step raise a clear error when the pipeline is built.
+- **How it is built:** the factory inserts an internal routing step after the source; it is not reported in execution events or results.
+- **Designer:** conditional connections are dashed and labelled with their condition (or `default`). Double-click a connection, or select it and press **Edit condition**, to set the condition, mark the default route, and choose First match or Every match for the source. Saving writes the conditional edge to the YAML.
+- [Sample 44](contentflow-lib/samples/44-conditional-routing/README.md) runs offline and shows both modes, a default, and a join; [`PARALLEL_WORKFLOWS_GUIDE.md`](contentflow-lib/samples/PARALLEL_WORKFLOWS_GUIDE.md) documents the syntax.
 
 ## Engineering conventions added
 
@@ -114,8 +141,10 @@ The sample reads every address from environment variables (`${ENV_VAR}` as a who
 
 | Limitation | Effect | Workaround |
 |---|---|---|
-| Edge-level conditions (`to: [{target, condition}]`) are parsed but never built (upstream) | Sample 44 and the conditional examples in `PARALLEL_WORKFLOWS_GUIDE.md` do not run | Route with the per-step `condition` setting, as sample 47 does |
-| A join whose branches send different shapes (one a single item, another a list) has no matching `fan_in_aggregator` handler | The run fails with `cannot handle message of type list` | Keep every branch's output the same shape (step conditions pass items through unchanged, so routed branches stay consistent) |
+| A conditional connection cannot start at the pipeline's input step | The processing worker removes every edge of the input step before a run, so its targets are left unconnected | Put a step (for example the classifier) between the input step and the conditional connection, as sample 47 does |
+| A `subpipeline` step as the direct target of a conditional connection | When nothing is routed to it, it runs its inner pipeline on an empty batch instead of skipping | Put a catalog step before the sub-pipeline in the branch |
+| First match follows the order of the targets in the YAML | The designer cannot reorder a source's connections | Reorder the targets in the YAML view |
+| Conditions on join edges and `wait_strategy: first` are not supported | A join always waits for every incoming branch | Route before the branches, not at the join |
 | The processing worker does not retry a run that ends `failed`, and the source message is already settled | A failed run is lost silently | Alert on failed executions; or let a failing step continue and publish an "unavailable" result so consumers always get a message (sample 47 README explains the trade-off) |
 | The worker's queue visibility timeout is 300 s and is not extended | A run longer than 300 s is dispatched again | Keep runs well under 300 s; `cosmos_db_dedup` protects side effects |
 | `http_request` calls one fixed address per step | No per-item paths or callback addresses from messages; query text needs a template helper step | Build filters and KQL in `template_renderer`; use a relay Logic App for per-message addresses |
