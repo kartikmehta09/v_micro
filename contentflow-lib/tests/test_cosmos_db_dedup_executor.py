@@ -253,7 +253,7 @@ def test_ac18_catalog_entry_and_registry(monkeypatch):
     config = registry.get_executor_config("cosmos_db_dedup")
     assert config.module_path == "contentflow.executors.cosmos_db_dedup_executor"
     assert config.class_name == "CosmosDBDedupExecutor"
-    assert config.category == "control_flow"
+    assert config.category == "utility"
 
     # The schema covers every setting of the plan, and every setting the executor reads.
     assert set(config.settings_schema) == EXPECTED_SETTINGS
