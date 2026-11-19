@@ -547,11 +547,13 @@ Rules:
 - **Results.** The routing is done by an internal step the factory adds for each conditional edge.
   It is not part of the pipeline definition and does not appear in the events or results of
   `PipelineExecutor`; `execute` returns the data of the last output that carries items.
-- **Where to start the edge.** Put the conditional edge on a step after the input step
-  (`input -> classify -> conditional edge`), not on the input executor itself: when the worker resumes
-  a pipeline whose input executor already ran, it removes that executor and the edges that start or
-  end at it, which would drop the conditional edge.
-- **Errors.** At build time, a target object without `target`, a condition that cannot be parsed, more
+- **Where to start the edge.** The usual pattern is `input -> classify -> conditional edge`. A
+  conditional edge can also start at the input executor: when the worker resumes a pipeline whose
+  input executor already ran, it normally removes that executor and its edges, but for an executor
+  that starts a conditional edge it keeps the edges and runs the executor as a `pass_through` step, so
+  the conditions still apply.
+- **Errors.** At build time, a target object without `target`, a condition that cannot be parsed
+  (including an invalid `regex_match` pattern), more
   than one default, a target without `condition` on a `conditional` edge, an unknown key in a target
   object, or a condition on a `join` edge raises a `ValueError` that names the edge and the target.
   At run time, a condition that cannot be evaluated for an item (for example `data.score > 5` when
