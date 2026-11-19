@@ -10,13 +10,18 @@ Supports both:
 """
 
 import logging
+import re
 import yaml
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
 from agent_framework import Workflow, WorkflowBuilder, WorkflowExecutor
 
-from contentflow.utils.secure_condition_evaluator import SecureConditionEvaluator
+from contentflow.utils.secure_condition_evaluator import (
+    ComparisonOperator,
+    ConditionGroup,
+    SecureConditionEvaluator,
+)
 
 from ..executors import ExecutorRegistry, ExecutorInstanceConfig
 from ._routing import ROUTER_ID_PREFIX, ConditionalRouter, RouteTarget, is_router_id, router_id_for
@@ -811,6 +816,27 @@ class PipelineFactory:
                 "put the condition on the edge that leads into the branch"
             )
     
+    @classmethod
+    def _invalid_regex_in(cls, group: ConditionGroup) -> Optional[str]:
+        """
+        The first problem with a ``regex_match`` pattern in a parsed condition (nested groups
+        included), or None. Parsing only stores the pattern; without this check an invalid one
+        would fail every item at run time.
+        """
+        for condition in group.conditions:
+            if isinstance(condition, ConditionGroup):
+                problem = cls._invalid_regex_in(condition)
+                if problem:
+                    return problem
+            elif condition.operator == ComparisonOperator.REGEX_MATCH:
+                if not isinstance(condition.value, str):
+                    return f"'{condition.field_path} regex_match' needs a quoted regular expression"
+                try:
+                    re.compile(condition.value)
+                except re.error as e:
+                    return f"invalid regular expression '{condition.value}': {e}"
+        return None
+    
     def _parse_conditional_targets(
         self,
         from_id: str,
@@ -867,6 +893,8 @@ class PipelineFactory:
                     parsed_condition = evaluator.parse_condition_string(condition)
                 except Exception as e:
                     parse_error = str(e)
+                if parse_error is None:
+                    parse_error = self._invalid_regex_in(parsed_condition)
                 if parse_error is not None:
                     raise ValueError(f"{target_label}: invalid condition '{condition}': {parse_error}")
             
@@ -944,10 +972,12 @@ class PipelineFactory:
         executor_instances[router_id] = router
         
         builder.add_edge(source=from_executor_instance, target=router)
-        if len(target_instances) == 1:
-            builder.add_edge(source=router, target=target_instances[0])
-        else:
-            builder.add_fan_out_edges(source=router, targets=target_instances)
+        # One single edge per target, not a fan-out group: the router sends targeted messages and the
+        # engine delivers the targeted messages of one fan-out group one after the other, so the
+        # branches would run in series. Each single edge only takes the messages addressed to its
+        # target and drops the others.
+        for target_instance in target_instances:
+            builder.add_edge(source=router, target=target_instance)
         
         logger.debug(
             f"Added conditional edge ({'first match' if first_match else 'every match'}): "
