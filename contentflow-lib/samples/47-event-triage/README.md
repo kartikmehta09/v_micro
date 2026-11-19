@@ -6,10 +6,11 @@ A customer-neutral **security-event triage** pipeline that composes the generic 
 Service Bus event
   -> dedup claim (event id + last modified)
   -> classifier agent (identity | mailbox | endpoint | other)
-  -> fan-out ----> baseline branch      (always runs)       similar closed events
-               +-> identity branch      (step condition)    Graph user profile and sign-ins
-               +-> mailbox branch       (step condition)    mailbox audit in Log Analytics
-               +-> endpoint branch      (step condition)    process events in Log Analytics
+  -> conditional fan-out (conditions on the classifier's connection)
+               ----> baseline branch      (always runs)       similar closed events
+               +-> identity branch        (edge condition)    Graph user profile and sign-ins
+               +-> mailbox branch         (edge condition)    mailbox audit in Log Analytics
+               +-> endpoint branch        (edge condition)    process events in Log Analytics
   -> join (fan_in_aggregator)
   -> one evidence block (skipped sources are marked not_needed)
   -> assessment agent (ESCALATE or CLOSE, confidence, rationale, missing_evidence)
@@ -24,7 +25,7 @@ It shows how to:
 - make a side effect happen once per business key (`cosmos_db_dedup`: claim, then complete after the send);
 - call versioned Foundry prompt agents "as code" (`foundry_agent`), with agents that have **no tools**;
 - collect evidence deterministically with `http_request` (Microsoft Graph and Log Analytics, Entra managed identity), with queries built in `template_renderer` helper steps;
-- route by category with **step conditions**, fan out in parallel and join;
+- route by category with **conditions on the classifier's connection** (one `conditional_parallel` edge, each condition written once), then join;
 - keep a rule that must always hold (no `High` confidence when evidence is missing) in code instead of in a prompt.
 
 The Graph and Log Analytics queries are illustrative. They were not run against live services when this sample was written: adapt the tables, fields, and time windows to your environment.
@@ -154,34 +155,45 @@ The result arrives on the output queue as a JSON message (`decision`, `confidenc
 
 ## How routing works
 
-Routing uses the **per-step `condition` setting**, which every executor has: a step whose condition is false, or cannot be resolved, is skipped and passes the item through unchanged.
+Routing is written **once, on the classifier's connection**. A single `conditional_parallel` edge from `classify` lists the first step of every branch, and each target carries the condition under which an item goes there. Each item is checked against every target and goes to **every target whose condition it meets** (`conditional_parallel`; type `conditional` would send it to the first match only). This is the edge, as written in `pipeline.yaml`:
 
-| Branch | Runs when | Fields it writes |
+```yaml
+- from: classify
+  to:
+    - target: baseline_build_query            # no condition: every item
+    - target: identity_build_filter
+      condition: "data.triage.category in ['identity', 'mailbox'] and data.event.user is_not_empty"
+    - target: mailbox_build_query
+      condition: "data.triage.category == 'mailbox' and data.event.user is_not_empty"
+    - target: endpoint_build_query
+      condition: "data.triage.category == 'endpoint' and data.event.hostname is_not_empty"
+  type: conditional_parallel
+```
+
+| Branch | Receives the event when (condition on the connection) | Fields it writes |
 |---|---|---|
 | baseline | always (no condition) | `baseline_query`, `baseline_result` |
 | identity | `data.triage.category in ['identity', 'mailbox'] and data.event.user is_not_empty` | `identity_filter`, `identity_user_result`, `identity_signin_result` |
 | mailbox | `data.triage.category == 'mailbox' and data.event.user is_not_empty` | `mailbox_query`, `mailbox_result` |
 | endpoint | `data.triage.category == 'endpoint' and data.event.hostname is_not_empty` | `endpoint_query`, `endpoint_result` |
 
-- **Fan-out** is one `parallel` edge from `classify` to the first step of each branch. Each branch is a chain: a `template_renderer` helper that builds the Graph filter or the KQL text, then the `http_request` step(s). The helper and the request of a branch carry the same condition.
-- **Baseline.** The baseline branch has no condition, so every event gets at least the baseline evidence.
-- **Unknown category.** `other`, a category the pipeline does not route, an absent `data.triage` (the classifier failed: it runs with `continue_on_error: true` and `fail_pipeline_on_error: false`), or an empty category make every condition false: only the baseline runs, and the evidence block says `category: unknown`.
-- **Join.** One `join` edge (`wait_strategy: all`) from the last step of every branch to a `fan_in_aggregator`. A skipped branch still passes the item on, so the join always receives every branch. The aggregator merges the copies by content id and keeps the first value of each top-level field, so **each branch must write its own top-level fields** (as above); two branches writing different keys of the same top-level object would lose one.
+- **Conditions are on the connection, not on the steps.** Each condition is written once. The steps of a branch have no condition of their own: they only see the items routed to the branch. (A per-step `condition` still works and can be combined with the edge; the only one left in this sample is on `dedup_complete`, because it tests the send result, not the routing.) The edge starts at `classify`, a step after the input step (a conditional edge must not start at the input step).
+- **Branches.** Each branch is a chain: a `template_renderer` helper that builds the Graph filter or the KQL text, then the `http_request` step(s).
+- **Baseline.** The baseline target has no condition, so every event gets at least the baseline evidence.
+- **Unknown category.** `other`, a category the pipeline does not route, an absent `data.triage` (the classifier failed: it runs with `continue_on_error: true` and `fail_pipeline_on_error: false`), or an empty category make every condition false (a missing field is never equal to, or in, anything): only the baseline runs, and the evidence block says `category: unknown`.
+- **Not-routed batches and the join.** A branch that receives no item still gets an empty **not-routed** batch. Every step passes it on without processing it (no query, no call), so the join still receives a message from every branch and fires once. One `join` edge (`wait_strategy: all`) goes from the last step of every branch to a `fan_in_aggregator`. The aggregator merges the routed copies by content id, ignores the not-routed batches, and keeps the first value of each top-level field, so **each branch must write its own top-level fields** (as above); two branches writing different keys of the same top-level object would lose one.
+- **In the designer.** The conditions show as labels on the connections that leave `classify`; double-click a connection to edit its condition (and the mode of the source, every match or first match).
 - **Evidence block.** `build_evidence` writes one text block. A source that was not collected is `not_needed`; one that was tried and failed (`http_request` records the failure and goes on) is `unavailable (<error>)`; anything else is the collected data, cut at 3,000 characters per source.
 
-An automated test (`contentflow-lib/tests/test_sample_event_triage.py`) runs this routing section in process, reading the conditions and edges from `pipeline.yaml`, with local stand-ins for the HTTP calls: no network is used.
-
-### Edge-level conditions do not work
-
-Upstream documents and parses conditional edges (`to: [{target: ..., condition: ...}]`, as in `PARALLEL_WORKFLOWS_GUIDE.md` and the `44-conditional-routing` sample), but the pipeline factory never builds them: the condition is dropped and those pipelines do not run as written. This sample therefore does not use edge conditions. Use step conditions as shown here. (The conditions are plain comparisons joined with `and` / `or`; see the `condition` setting of any executor.)
+An automated test (`contentflow-lib/tests/test_sample_event_triage.py`) runs this routing section in process, with the conditional edge taken from `pipeline.yaml` as written and local stand-ins for the HTTP calls: no network is used. See the conditional routing sections of `PARALLEL_WORKFLOWS_GUIDE.md` and the `44-conditional-routing` sample for the rules of conditional edges.
 
 ### Add a new event type
 
 Add one more branch:
 
 1. Add the new value to `category` in both the classifier's `output_schema` (`agents/event-classifier.yaml` and the `classify` step) and its instructions, and publish a new agent version.
-2. Add a helper step (`template_renderer`) and one or more lookup steps (`http_request`), each with the same `condition` (for example `data.triage.category == 'network' and data.event.ips is_not_empty`). Give every step an `output_field` of its own at the **top level** of the item.
-3. Add the helper to the `to` list of the `parallel` edge, add the chain edges, and add the last lookup to the `from` list of the `join` edge.
+2. Add a helper step (`template_renderer`) and one or more lookup steps (`http_request`). They need no condition. Give every step an `output_field` of its own at the **top level** of the item.
+3. Add the helper as one more target of the `classify` edge, with its condition (for example `data.triage.category == 'network' and data.event.ips is_not_empty`; `==`, `in` and `is_not_empty` are false when a field is missing, while an ordering comparison such as `>` on a missing field fails the run), add the chain edges, and add the last lookup to the `from` list of the `join` edge.
 4. Add a section for the new field to `build_evidence`.
 5. Validate with `publish_pipeline.py --dry-run`, extend the routing test, then publish.
 

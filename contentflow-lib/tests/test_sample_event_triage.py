@@ -1,18 +1,20 @@
 """Tests for the 47-event-triage sample.
 
-Team-readiness work item, task T008 (AC-07, AC-08).
+Team-readiness work item, task T008 (AC-07, AC-08); routing on the classifier's connection,
+conditional-edges work item, task T012 (AC-11).
 
 Two groups, both offline (no network, no credentials):
 
 1. Static checks of ``pipeline.yaml``: executor types and setting names exist in
-   ``executor_catalog.yaml``, edges reference existing steps, the routing steps carry the expected
-   conditions, every address comes from a whole ``${ENV_VAR}``, the agent definitions are valid and
-   match the pipeline, the sample event satisfies the intake contract, the steps can be created,
-   and the helper templates escape event values.
+   ``executor_catalog.yaml``, edges reference existing steps, the classifier's connection carries
+   the routing conditions (one ``conditional_parallel`` edge, written once per branch), every
+   address comes from a whole ``${ENV_VAR}``, the agent definitions are valid and match the
+   pipeline, the sample event satisfies the intake contract, the steps can be created and the
+   whole pipeline builds, and the helper templates escape event values.
 
-2. An in-process run of the sample's routing section (fan-out, step conditions, join). The conditions
-   and the edges are read from ``pipeline.yaml``; the ``http_request`` steps are replaced by
-   ``template_renderer`` stand-ins that write the same output fields, so no network call is made.
+2. An in-process run of the sample's routing section: the sample's own conditional edge (taken from
+   ``pipeline.yaml`` as written), the branches and the join. The ``http_request`` steps are replaced
+   by ``template_renderer`` stand-ins that write the same output fields, so no network call is made.
 """
 
 import asyncio
@@ -21,7 +23,7 @@ import importlib.util
 import json
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Set
+from typing import Any, Dict, List, Optional, Set
 
 import pytest
 import yaml
@@ -29,7 +31,7 @@ from jsonschema import Draft202012Validator
 
 from contentflow.executors import ExecutorInstanceConfig, ExecutorRegistry
 from contentflow.models import Content, ContentIdentifier
-from contentflow.pipeline import PipelineExecutor, PipelineStatus
+from contentflow.pipeline import PipelineExecutor, PipelineFactory, PipelineStatus
 
 LIB_DIR = Path(__file__).resolve().parents[1]
 SAMPLE_DIR = LIB_DIR / "samples" / "47-event-triage"
@@ -41,23 +43,20 @@ PUBLISH_AGENTS_PATH = LIB_DIR.parent / "infra" / "scripts" / "publish_foundry_ag
 WHOLE_PLACEHOLDER = re.compile(r"^\$\{([A-Z][A-Z0-9_]*)\}$")
 ANY_PLACEHOLDER = re.compile(r"\$\{[^}]*\}")
 
-# Routing conditions the sample is documented to use. The steps of a branch share one condition;
-# the baseline branch has none.
+# Routing conditions the sample is documented to use, written once each on the classifier's
+# connection (one entry per branch head). The baseline branch has none: it receives every item.
 IDENTITY_CONDITION = "data.triage.category in ['identity', 'mailbox'] and data.event.user is_not_empty"
 MAILBOX_CONDITION = "data.triage.category == 'mailbox' and data.event.user is_not_empty"
 ENDPOINT_CONDITION = "data.triage.category == 'endpoint' and data.event.hostname is_not_empty"
-EXPECTED_CONDITIONS: Dict[str, Any] = {
+ROUTING_SOURCE = "classify"
+EXPECTED_ROUTES: Dict[str, Optional[str]] = {
     "baseline_build_query": None,
-    "baseline_lookup": None,
     "identity_build_filter": IDENTITY_CONDITION,
-    "identity_user_lookup": IDENTITY_CONDITION,
-    "identity_signin_lookup": IDENTITY_CONDITION,
     "mailbox_build_query": MAILBOX_CONDITION,
-    "mailbox_lookup": MAILBOX_CONDITION,
     "endpoint_build_query": ENDPOINT_CONDITION,
-    "endpoint_lookup": ENDPOINT_CONDITION,
 }
-# The branches that must run for each category (the baseline branch always runs).
+# The only step that keeps a step-level condition: it tests the send result, not the routing.
+COMPLETION_CONDITION = "summary_data.service_bus_output.status == 'sent'"# The branches that must run for each category (the baseline branch always runs).
 BRANCHES_BY_CATEGORY: Dict[str, Set[str]] = {
     "identity": {"baseline", "identity"},
     "mailbox": {"baseline", "identity", "mailbox"},
@@ -119,8 +118,29 @@ def _edge_sources(edge: Dict[str, Any]) -> List[str]:
 
 
 def _edge_targets(edge: Dict[str, Any]) -> List[Any]:
+    """The entries of ``to``: step ids, or target objects (``{target, condition}``) of a conditional edge."""
     target = edge["to"]
     return list(target) if isinstance(target, list) else [target]
+
+
+def _target_id(target: Any) -> str:
+    return target["target"] if isinstance(target, dict) else target
+
+
+def _edge_target_ids(edge: Dict[str, Any]) -> List[str]:
+    return [_target_id(target) for target in _edge_targets(edge)]
+
+
+def _routing_edge(pipeline: Dict[str, Any]) -> Dict[str, Any]:
+    """The one edge that leaves the classifier: the sample's conditional edge, as written."""
+    edges = [edge for edge in pipeline["edges"] if ROUTING_SOURCE in _edge_sources(edge)]
+    assert len(edges) == 1, "the classifier has exactly one outgoing edge: the conditional one"
+    return edges[0]
+
+
+def _route_conditions(edge: Dict[str, Any]) -> Dict[str, Optional[str]]:
+    """Step id -> condition written on the connection (None when the target has no condition)."""
+    return {_target_id(target): target.get("condition") if isinstance(target, dict) else None for target in _edge_targets(edge)}
 
 
 def _strings(value: Any):
@@ -179,41 +199,55 @@ def test_every_setting_name_exists_in_the_catalog_schema(pipeline, catalog):
     assert not unknown, f"settings that are not in the catalog schema of their executor: {unknown}"
 
 
-def test_edges_reference_existing_steps_and_use_no_edge_conditions(pipeline, steps):
+def test_edges_reference_existing_steps_and_target_objects_are_well_formed(pipeline, steps):
     for edge in pipeline["edges"]:
         for source in _edge_sources(edge):
             assert source in steps, f"edge source '{source}' is not a step"
         for target in _edge_targets(edge):
-            # Edge-level conditions (a mapping with 'target' and 'condition') are parsed but never
-            # built by the pipeline factory, so the sample must not use them.
-            assert isinstance(target, str), f"edge target {target!r} must be a step id, not a mapping"
-            assert target in steps, f"edge target '{target}' is not a step"
+            # A target is a step id, or a mapping that names the step and, optionally, the routing condition
+            # of the connection (a conditional edge).
+            if isinstance(target, dict):
+                assert set(target) <= {"target", "condition"}, f"unexpected keys in edge target {target!r}"
+                assert isinstance(target.get("target"), str), f"edge target {target!r} has no step id"
+                if "condition" in target:
+                    assert isinstance(target["condition"], str) and target["condition"].strip(), f"empty condition in {target!r}"
+            else:
+                assert isinstance(target, str), f"edge target {target!r} must be a step id or a mapping"
+            assert _target_id(target) in steps, f"edge target '{_target_id(target)}' is not a step"
 
 
 def test_every_step_is_reachable_and_the_graph_has_one_start(pipeline, steps):
-    targets = {t for edge in pipeline["edges"] for t in _edge_targets(edge)}
+    targets = {t for edge in pipeline["edges"] for t in _edge_target_ids(edge)}
     sources = {s for edge in pipeline["edges"] for s in _edge_sources(edge)}
     assert sources - targets == {"receive"}
     assert set(steps) == sources | targets
 
 
-def test_routing_steps_have_the_expected_conditions(steps):
-    for step_id, expected in EXPECTED_CONDITIONS.items():
-        assert (steps[step_id].get("settings") or {}).get("condition") == expected, step_id
+def test_the_classifier_connection_carries_the_routing_conditions(pipeline):
+    """Routing is written once per branch, on the connection that leaves the classifier."""
+    edge = _routing_edge(pipeline)
+    assert edge["type"] == "conditional_parallel"  # every match: an item can go to several branches
+    assert _route_conditions(edge) == EXPECTED_ROUTES
+    # The baseline target has no condition (it receives every item); nothing is marked as the default.
+    baseline = next(t for t in _edge_targets(edge) if _target_id(t) == "baseline_build_query")
+    assert baseline == "baseline_build_query" or "condition" not in baseline
+    assert "default" not in _route_conditions(edge).values()
+    # The classifier is not the start of the graph, so the worker's resume logic keeps the edge.
+    assert ROUTING_SOURCE != "receive"
+    assert {s for e in pipeline["edges"] if e["to"] == ROUTING_SOURCE for s in _edge_sources(e)} == {"dedup_claim"}
 
 
-def test_only_the_routing_steps_and_the_completion_step_have_conditions(steps):
-    expected = {sid for sid, condition in EXPECTED_CONDITIONS.items() if condition} | {"dedup_complete"}
-    actual = {sid for sid, step in steps.items() if (step.get("settings") or {}).get("condition")}
-    assert actual == expected
+def test_only_the_completion_step_has_a_step_condition(steps):
+    """Routing conditions are on the connection; the one step condition tests the send result."""
+    actual = {sid: (step.get("settings") or {}).get("condition") for sid, step in steps.items() if (step.get("settings") or {}).get("condition")}
+    assert actual == {"dedup_complete": COMPLETION_CONDITION}
 
 
 def test_fan_out_and_join_shape(pipeline, steps):
-    parallel = [edge for edge in pipeline["edges"] if edge.get("type") == "parallel"]
+    routing = _routing_edge(pipeline)
     joins = [edge for edge in pipeline["edges"] if edge.get("type") == "join"]
-    assert len(parallel) == 1 and len(joins) == 1
-    assert parallel[0]["from"] == "classify"
-    assert set(parallel[0]["to"]) == set(BRANCH_OF_HEAD)
+    assert len(joins) == 1
+    assert set(_edge_target_ids(routing)) == set(BRANCH_OF_HEAD)
     assert steps[joins[0]["to"]]["type"] == "fan_in_aggregator"
     assert joins[0].get("wait_strategy") == "all"
     assert len(joins[0]["from"]) == len(BRANCH_OF_HEAD)
@@ -241,12 +275,27 @@ def test_every_address_comes_from_a_whole_env_placeholder(pipeline, steps):
         assert WHOLE_PLACEHOLDER.match(url) or url.startswith("https://graph.microsoft.com/v1.0/"), step["id"]
 
 
-def test_readme_documents_every_environment_variable_and_the_edge_gap():
+def test_readme_documents_every_environment_variable_and_the_routing_on_the_connection(pipeline):
     readme = (SAMPLE_DIR / "README.md").read_text(encoding="utf-8")
     for name in STEP_ENVIRONMENT:
         assert name in readme, f"README does not mention {name}"
-    assert "edge" in readme.lower() and "condition" in readme.lower()
     assert "not_needed" in readme and "unknown" in readme
+    # The routing documentation: conditions written once on the classifier's connection, the
+    # baseline that always runs, the not-routed batch that keeps the join firing, the designer.
+    assert "conditional_parallel" in readme and "classifier's connection" in readme
+    assert "not-routed" in readme and "double-click" in readme
+    # Every condition of the connection is documented as written in the pipeline.
+    for condition in (c for c in _route_conditions(_routing_edge(pipeline)).values() if c):
+        assert condition in readme, f"README does not show the routing condition: {condition}"
+    # The old workaround and the old gap are gone.
+    assert "do not work" not in readme and "never builds" not in readme
+    assert "carry the same condition" not in readme and "**step conditions**" not in readme
+
+
+def test_pipeline_header_describes_routing_on_the_connection():
+    text = PIPELINE_PATH.read_text(encoding="utf-8")
+    assert "conditional_parallel" in text
+    assert "never built" not in text and "does not use them" not in text
 
 
 def test_steps_can_be_created_with_the_documented_environment(pipeline, monkeypatch):
@@ -260,6 +309,15 @@ def test_steps_can_be_created_with_the_documented_environment(pipeline, monkeypa
         except Exception as error:  # noqa: BLE001 - report every failing step at once
             failures[step["id"]] = f"{type(error).__name__}: {error}"
     assert not failures, failures
+
+
+async def test_the_whole_pipeline_builds_with_the_conditional_edge(pipeline, monkeypatch):
+    """The factory accepts the sample as written: the conditional edge parses and every step is created."""
+    for name, value in STEP_ENVIRONMENT.items():
+        monkeypatch.setenv(name, value)
+    definition = {"name": pipeline["name"], "executors": pipeline["executors"], "edges": pipeline["edges"]}
+    factory = PipelineFactory.from_pipeline_definition_dict(copy.deepcopy(definition), executor_catalog_path=CATALOG_PATH)
+    assert await factory.create_pipeline(pipeline["name"]) is not None
 
 
 def test_published_message_id_always_fits_the_service_bus_limit(pipeline, steps, monkeypatch):
@@ -357,12 +415,14 @@ def test_agent_definitions_are_valid_and_match_their_step(publish_agents_script,
             assert step_schema["properties"][name]["enum"] == spec["enum"]
 
 
-def test_classifier_categories_match_the_routing_conditions(steps):
+def test_classifier_categories_match_the_routing_conditions(pipeline, steps):
     categories = set(steps["classify"]["settings"]["output_schema"]["properties"]["category"]["enum"])
     assert categories == {"identity", "mailbox", "endpoint", "other"}
+    # The categories the conditions on the classifier's connection name
     routed = set()
-    for condition in {c for c in EXPECTED_CONDITIONS.values() if c}:
-        routed.update(re.findall(r"'([a-z]+)'", condition))
+    for condition in _route_conditions(_routing_edge(pipeline)).values():
+        if condition:
+            routed.update(re.findall(r"'([a-z]+)'", condition))
     assert routed == {"identity", "mailbox", "endpoint"}  # 'other' has no branch: baseline only
 
 
@@ -453,11 +513,11 @@ def test_confidence_guard_never_allows_high_with_missing_evidence(steps, assessm
 # ---------------------------------------------------------------------------
 
 def _routing_section(pipeline: Dict[str, Any]) -> Dict[str, Any]:
-    """The steps and edges between the fan-out and the join, read from the sample."""
+    """The conditional edge, the branches and the join, read from the sample."""
     steps = {step["id"]: step for step in pipeline["executors"]}
-    fan_out = next(edge for edge in pipeline["edges"] if edge.get("type") == "parallel")
+    routing_edge = _routing_edge(pipeline)
     join = next(edge for edge in pipeline["edges"] if edge.get("type") == "join")
-    heads, tails, join_id = list(fan_out["to"]), set(join["from"]), join["to"]
+    heads, tails, join_id = _edge_target_ids(routing_edge), set(join["from"]), join["to"]
 
     sequential = {}
     for edge in pipeline["edges"]:
@@ -479,23 +539,37 @@ def _routing_section(pipeline: Dict[str, Any]) -> Dict[str, Any]:
             chain_edges.append({"from": current, "to": nxt[0]})
             current = nxt[0]
     assert tails == {m for m in members if m in tails}
-    return {"steps": steps, "heads": heads, "members": members, "branch_of": branch_of, "edges": chain_edges, "join_edge": join, "join_id": join_id}
+    return {
+        "steps": steps,
+        "routing_edge": routing_edge,
+        "members": members,
+        "branch_of": branch_of,
+        "edges": chain_edges,
+        "join_edge": join,
+        "join_id": join_id,
+    }
 
 
 def _reduced_pipeline(pipeline: Dict[str, Any]) -> Dict[str, Any]:
-    """A pipeline made of the sample's routing section, with local stand-ins for the http calls."""
+    """A pipeline made of the sample's routing section, with local stand-ins for the http calls.
+
+    ``start`` stands for the intake and the claim, and ``classify`` for the classifier agent: both
+    pass the item on, so the test decides the category by presetting ``data.triage``. The conditional
+    edge that leaves ``classify`` is the sample's own, copied as written (conditions and type), so
+    the routing under test is the one in ``pipeline.yaml``.
+    """
     section = _routing_section(pipeline)
-    executors: List[Dict[str, Any]] = [{"id": "start", "type": "pass_through"}]
+    executors: List[Dict[str, Any]] = [{"id": "start", "type": "pass_through"}, {"id": ROUTING_SOURCE, "type": "pass_through"}]
     for step_id in section["members"]:
         step = copy.deepcopy(section["steps"][step_id])
         if step["type"] == "http_request":
             settings = {"output_format": "text", "output_field": step["settings"]["output_field"], "template": f"stand-in:{step_id}"}
             if step["settings"].get("condition"):
-                settings["condition"] = step["settings"]["condition"]  # the condition under test, as written in the sample
+                settings["condition"] = step["settings"]["condition"]  # a step condition, if the sample had one
             step = {"id": step_id, "type": "template_renderer", "settings": settings}
         executors.append(step)
     executors.append(copy.deepcopy(section["steps"][section["join_id"]]))
-    edges = [{"from": "start", "to": section["heads"], "type": "parallel"}]
+    edges = [{"from": "start", "to": ROUTING_SOURCE}, copy.deepcopy(section["routing_edge"])]
     edges.extend(section["edges"])
     edges.append(copy.deepcopy(section["join_edge"]))
     return {"name": "event_triage_routing", "executors": executors, "edges": edges}
@@ -511,16 +585,24 @@ def _branch_fields(pipeline: Dict[str, Any]) -> Dict[str, Set[str]]:
     return fields
 
 
-async def _run_routing(pipeline: Dict[str, Any], data: Dict[str, Any]):
+async def _run_items(pipeline: Dict[str, Any], message):
+    """Run the routing section with a message: a list of items, or a single item."""
     reduced = _reduced_pipeline(pipeline)
-    # The input is a list, the way vault runs feed a pipeline: on this branch fan_in_aggregator
-    # fails when a branch sends a single item instead of a list (fixed on another branch).
     async with PipelineExecutor.from_pipeline_definition_dict(reduced, executor_catalog_path=CATALOG_PATH) as executor:
-        return await executor.execute([_content(data)])
+        return await executor.execute(message)
+
+
+async def _run_routing(pipeline: Dict[str, Any], data: Dict[str, Any]):
+    # The input is a list, the way vault runs feed a pipeline.
+    return await _run_items(pipeline, [_content(data)])
 
 
 def _present_branches(pipeline: Dict[str, Any], item: Content) -> Set[str]:
     return {branch for branch, fields in _branch_fields(pipeline).items() if fields & set(item.data)}
+
+
+def _invocations(result, step_id: str) -> int:
+    return sum(1 for event in result.events if event.event_type == "executor_invoked" and event.executor_id == step_id)
 
 
 def test_routing_section_covers_all_four_branches(pipeline):
@@ -535,7 +617,8 @@ async def test_only_the_matching_branches_run(pipeline, sample_event, category):
     result = await _run_routing(pipeline, {"event": sample_event, "triage": {"category": category}})
 
     assert result.status == PipelineStatus.COMPLETED, result.error
-    # The join produced one item
+    # The join fired once and produced one item
+    assert _invocations(result, "join") == 1
     assert isinstance(result.content, list) and len(result.content) == 1
     item = result.content[0]
     # Every field of a matching branch is there, and no field of any other branch
@@ -548,6 +631,43 @@ async def test_only_the_matching_branches_run(pipeline, sample_event, category):
             assert not (branch_fields & set(item.data)), f"{category}: branch '{branch}' ran but should have been skipped"
     # The event is untouched by the routing
     assert item.data["event"] == sample_event
+
+
+async def test_a_batch_is_routed_item_by_item(pipeline, sample_event):
+    categories = {"evt-identity": "identity", "evt-mailbox": "mailbox", "evt-endpoint": "endpoint", "evt-other": "other"}
+    items = [_content({"event": sample_event, "triage": {"category": category}}, canonical_id=cid) for cid, category in categories.items()]
+
+    result = await _run_items(pipeline, items)
+
+    assert result.status == PipelineStatus.COMPLETED, result.error
+    assert _invocations(result, "join") == 1
+    # Every item comes out of the join once, with the fields of its own branches only
+    assert sorted(item.id.canonical_id for item in result.content) == sorted(categories)
+    for item in result.content:
+        assert _present_branches(pipeline, item) == BRANCHES_BY_CATEGORY[categories[item.id.canonical_id]], item.id.canonical_id
+
+
+async def test_a_single_item_is_routed_like_a_one_item_batch(pipeline, sample_event):
+    result = await _run_items(pipeline, _content({"event": sample_event, "triage": {"category": "endpoint"}}))
+
+    assert result.status == PipelineStatus.COMPLETED, result.error
+    assert len(result.content) == 1
+    assert _present_branches(pipeline, result.content[0]) == BRANCHES_BY_CATEGORY["endpoint"]
+
+
+async def test_the_run_follows_the_conditions_written_on_the_connection(pipeline, sample_event):
+    """The routing comes from the edge: change a condition there and the branches that run change with it."""
+    changed = copy.deepcopy(pipeline)
+    for target in _edge_targets(_routing_edge(changed)):
+        if target["target"] == "endpoint_build_query":
+            target["condition"] = "data.triage.category == 'other'"  # the endpoint branch now serves 'other'
+        if target["target"] == "identity_build_filter":
+            del target["condition"]  # an unconditional target receives every item
+
+    other = await _run_routing(changed, {"event": sample_event, "triage": {"category": "other"}})
+    assert _present_branches(changed, other.content[0]) == {"baseline", "identity", "endpoint"}
+    endpoint = await _run_routing(changed, {"event": sample_event, "triage": {"category": "endpoint"}})
+    assert _present_branches(changed, endpoint.content[0]) == {"baseline", "identity"}
 
 
 @pytest.mark.parametrize(
