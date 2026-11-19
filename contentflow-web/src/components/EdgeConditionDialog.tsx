@@ -20,7 +20,10 @@ import {
   EdgeRoutingMode,
   applyEdgeCondition,
   findConditionalEdgeIssues,
+  getConditionalRoutingEdges,
   getSourceRoutingMode,
+  hasEdgeCondition,
+  isInConditionalRouting,
 } from "@/lib/pipelineYamlConverter";
 
 interface EdgeConditionDialogProps {
@@ -41,24 +44,30 @@ interface EdgeConditionFormProps extends Omit<EdgeConditionDialogProps, "open" |
 const EdgeConditionForm = ({ edge, edges, getNodeName, onOpenChange, onSave }: EdgeConditionFormProps) => {
   const data = (edge.data ?? {}) as EdgeConditionData;
   const outgoing = edges.filter((candidate) => candidate.source === edge.source);
-  const otherDefault = outgoing.find(
+  // Only the connections that take part in the conditional routing of the source share its mode and default
+  const routing = getConditionalRoutingEdges(edges, edge.source);
+  const isInRouting = isInConditionalRouting(edge);
+  const sourceHasRouting = routing.some(hasEdgeCondition);
+  const otherDefault = routing.find(
     (candidate) => candidate.id !== edge.id && (candidate.data as EdgeConditionData | undefined)?.isDefault
   );
 
   const [condition, setCondition] = useState(data.condition ?? "");
   const [isDefault, setIsDefault] = useState(!!data.isDefault);
-  const [routingMode, setRoutingMode] = useState<EdgeRoutingMode>(data.routingMode ?? getSourceRoutingMode(outgoing));
+  const [routingMode, setRoutingMode] = useState<EdgeRoutingMode>(data.routingMode ?? getSourceRoutingMode(routing));
 
   const update: EdgeConditionUpdate = {
     condition: isDefault ? undefined : condition.trim() || undefined,
     isDefault,
     routingMode,
   };
-  // Check the result of the edit as a whole, so a change that leaves any connection of the source invalid is blocked
+  // Check the result of the edit as a whole, so a change that leaves any routed connection invalid is blocked
   const issues = findConditionalEdgeIssues(
     applyEdgeCondition(edges, edge.id, update).filter((candidate) => candidate.source === edge.source),
     getNodeName
   );
+  const routingSize = isInRouting ? routing.length : routing.length + 1;
+  const ordinaryCount = outgoing.length - routingSize;
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
@@ -76,6 +85,13 @@ const EdgeConditionForm = ({ edge, edges, getNodeName, onOpenChange, onSave }: E
       </DialogHeader>
 
       <div className="grid gap-4 py-4">
+        {!isInRouting && sourceHasRouting && (
+          <p className="text-xs text-muted-foreground rounded-md border border-border p-3">
+            This is an ordinary connection: it is not part of the conditional routing of {getNodeName(edge.source)} and
+            sends every item. Saving adds it to that routing; Cancel leaves it as it is.
+          </p>
+        )}
+
         <div className="grid gap-2">
           <Label htmlFor="edge-condition">Condition</Label>
           <Input
@@ -116,8 +132,8 @@ const EdgeConditionForm = ({ edge, edges, getNodeName, onOpenChange, onSave }: E
           <div className="grid gap-1">
             <Label htmlFor="edge-default">Default route</Label>
             <p className="text-xs text-muted-foreground">
-              Receives the items that match none of the conditions of this step's other connections. Only one
-              connection per step can be the default.
+              Receives the items that match none of the conditions of this step's other conditional connections. Only
+              one connection per step can be the default.
               {otherDefault && !isDefault && (
                 <> “{getNodeName(otherDefault.target)}” is already the default: clear it there first.</>
               )}
@@ -138,7 +154,7 @@ const EdgeConditionForm = ({ edge, edges, getNodeName, onOpenChange, onSave }: E
                 <Label htmlFor="edge-mode-first">First match</Label>
                 <p className="text-xs text-muted-foreground">
                   Each item goes to the first connection whose condition is true (in YAML order), or to the default.
-                  Every connection needs a condition or must be the default.
+                  Every connection in the routing needs a condition or must be the default.
                 </p>
               </div>
             </div>
@@ -154,7 +170,10 @@ const EdgeConditionForm = ({ edge, edges, getNodeName, onOpenChange, onSave }: E
             </div>
           </RadioGroup>
           <p className="text-xs text-muted-foreground">
-            The routing applies to all {outgoing.length} connection{outgoing.length === 1 ? "" : "s"} from this step.
+            The routing applies to the {routingSize} connection{routingSize === 1 ? "" : "s"} of this step in the
+            conditional routing.
+            {ordinaryCount > 0 &&
+              ` The other ${ordinaryCount} connection${ordinaryCount === 1 ? " is" : "s are"} ordinary and send every item.`}
           </p>
         </div>
 
@@ -173,6 +192,17 @@ const EdgeConditionForm = ({ edge, edges, getNodeName, onOpenChange, onSave }: E
       </div>
 
       <DialogFooter>
+        {isInRouting && (
+          <Button
+            type="button"
+            variant="ghost"
+            className="sm:mr-auto"
+            title="Make this an ordinary connection that sends every item"
+            onClick={() => onSave(edge.id, { routingMode, removeFromRouting: true })}
+          >
+            Remove from conditional routing
+          </Button>
+        )}
         <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
           Cancel
         </Button>

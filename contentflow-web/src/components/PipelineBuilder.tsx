@@ -412,7 +412,7 @@ export const PipelineBuilder = () => {
     setEdges((eds) => applyEdgeCondition(eds, edgeId, update));
     setConditionEdgeId(null);
     setHasUnsavedChanges(true);
-    toast.success("Connection updated");
+    toast.success(update.removeFromRouting ? "Connection removed from conditional routing" : "Connection updated");
   };
 
   const handlePaneClick = useCallback(() => {
