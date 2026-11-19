@@ -14,11 +14,11 @@ Start here, then follow the links to each feature's README, sample, and specific
 | 4 | HTTP request step | Call Azure REST APIs (Microsoft Graph, Log Analytics, ARM) or Entra-protected Logic Apps with the ContentFlow managed identity, with retries and 202-and-poll | `http_request` | Executor docstring; [Sample 47](contentflow-lib/samples/47-event-triage/README.md) |
 | 5 | Cosmos DB dedup step | Run an external side effect once per business key (claim with a lease, then complete) | `cosmos_db_dedup`, Cosmos NoSQL connector write support | Executor docstring; Sample 47 |
 | 6 | Template renderer | Build query text, request bodies, and notifications from item fields in a sandboxed Jinja2 template, with HTML escaping and a defang filter | `template_renderer`, `utils/defang.py` | Executor docstring; Sample 47 |
-| 7 | Designer fixes | The Pipeline Builder opens pipelines saved without a canvas (for example created by a script); the dedup step shows as a normal step, not a loop | `contentflow-web/src/components/PipelineBuilder.tsx`, `pipelineYamlConverter.ts`, `executor_catalog.yaml` | `spec/work-items/SPEC-20261117-mariofonteles-designer-yaml-load/` |
+| 7 | Designer fixes | The Pipeline Builder opens pipelines saved without a canvas (for example created by a script) in a layered layout; the dedup step shows as a normal step, not a loop | `contentflow-web/src/components/PipelineBuilder.tsx`, `pipelineYamlConverter.ts`, `executor_catalog.yaml` | `spec/work-items/SPEC-20261117-mariofonteles-designer-yaml-load/` |
 | 8 | Deploy from a clean clone | Images build without manual dependency fixes; `azd deploy` works on Windows, Linux, and macOS; model deployments are configurable | `contentflow-lib/constraints-agent-framework.txt`, Dockerfiles, `.dockerignore`, `azure.yaml`, `infra/scripts/post-deploy-api.ps1`, `infra/bicep/modules/ai-foundry.bicep` | [infra README](infra/README.md) |
 | 9 | Fan-in fixes | `fan_in_aggregator` accepts a single item, a flat list, and branches that send different shapes | `executors/fan_in_aggregator.py` | — |
 | 10 | Event-triage sample and helper scripts | A composed reference pipeline (classifier agent, conditional evidence branches, assessment agent, deterministic guard, Service Bus output) and scripts to publish a pipeline and send a test message without the web UI | `contentflow-lib/samples/47-event-triage/`, `infra/scripts/publish_pipeline.py`, `infra/scripts/send_service_bus_message.py` | [Sample 47](contentflow-lib/samples/47-event-triage/README.md) |
-| 11 | Conditions on connections | Route each item to the branches whose condition it meets, with the condition written once on the connection (first match or every match, plus a default); joins after conditional branches still fire; the designer shows and edits the conditions | `pipeline/_routing.py`, `pipeline/pipeline_factory.py`, `executors/base.py`, `contentflow-web/src/components/EdgeConditionDialog.tsx`, `pipelineYamlConverter.ts` | [Sample 44](contentflow-lib/samples/44-conditional-routing/README.md), [guide](contentflow-lib/samples/PARALLEL_WORKFLOWS_GUIDE.md), Sample 47 |
+| 11 | Conditions on connections | Route each item to the branches whose condition it meets, with the condition written once on the connection (first match or every match, plus a default); joins after conditional branches still fire; the designer shows and edits the conditions | `pipeline/_routing.py`, `pipeline/pipeline_factory.py`, `executors/base.py`, `contentflow-worker/app/worker/processing_worker.py`, `contentflow-web/src/components/EdgeConditionDialog.tsx`, `pipelineYamlConverter.ts` | [Sample 44](contentflow-lib/samples/44-conditional-routing/README.md), [guide](contentflow-lib/samples/PARALLEL_WORKFLOWS_GUIDE.md), Sample 47 |
 
 All new executors are registered in `contentflow-lib/executor_catalog.yaml`, so they appear in the API and the designer.
 
@@ -62,8 +62,8 @@ All new executors are registered in `contentflow-lib/executor_catalog.yaml`, so 
 
 ## 7. Designer fixes
 
-- Pipelines created through the API with YAML only (no saved canvas) open in the Pipeline Builder: the canvas is built from `edges` or `execution_sequence`, with a readable default layout.
-- `cosmos_db_dedup` is catalogued as a utility step; only loop executors use the `control_flow` category (enforced by a test).
+- Pipelines created through the API with YAML only (no saved canvas) open in the Pipeline Builder: the canvas is built from `edges` or `execution_sequence`. Steps without a saved position get a deterministic layered layout (a row per depth from the start; parallel and conditional branches side by side, with room for condition labels); `execution_sequence` pipelines stay a single column. The canvas zooms out far enough to fit large pipelines.
+- `cosmos_db_dedup` is catalogued as a utility step; only loop executors use the `control_flow` category (enforced by a test). Its catalog `version` is 1.1, because the API copies a catalog entry into Cosmos DB only when the version changes: bump the version whenever an entry changes, or existing deployments keep the old definition.
 
 ## 8. Deploy from a clean clone
 
@@ -117,11 +117,11 @@ edges:
 ```
 
 - **Per item:** each item of a batch is evaluated on its own, with the same condition language as the step `condition` (`==`, `!=`, `>`, `in`, `contains`, `starts_with`, `regex_match`, `is_empty`, `is_not_empty`, `and` / `or`; fields `data.*`, `id.*`, `summary_data.*`). A missing field makes `==`, `in` and `is_not_empty` false; an ordering comparison (`>`, `<`) on a missing or non-numeric field fails the run with a sanitized error.
-- **Branches:** the condition is written once on the connection; every later step of the branch only sees the routed items. Step conditions still work and can be combined.
+- **Branches:** the condition is written once on the connection; every later step of the branch only sees the routed items. Branches start at the same time, as after a `parallel` edge. Step conditions still work and can be combined.
 - **Joins:** a branch that receives no items gets an empty "not routed" batch, which every step passes on without processing (no calls, no side effects), so a `fan_in_aggregator` join after conditional branches still fires and merges only the routed items. An item with no match and no default does not continue.
-- **Validation at build time:** a missing `target`, an invalid condition, two defaults, a first-match target without a condition, a duplicate target, conditions on a join edge, or a second conditional edge from the same step raise a clear error when the pipeline is built.
-- **How it is built:** the factory inserts an internal routing step after the source; it is not reported in execution events or results.
-- **Designer:** conditional connections are dashed and labelled with their condition (or `default`). Double-click a connection, or select it and press **Edit condition**, to set the condition, mark the default route, and choose First match or Every match for the source. Saving writes the conditional edge to the YAML.
+- **Validation at build time:** a missing `target`, an invalid condition or regular expression, two defaults, a first-match target without a condition, a duplicate target, conditions on a join edge, or a second conditional edge from the same step raise a clear error when the pipeline is built.
+- **How it is built:** the factory inserts an internal routing step after the source; it is not reported in execution events or results. A conditional connection can start at the input step: the processing worker, which removes the already-run input step, keeps it as a pass-through step in that case.
+- **Designer:** conditional connections are dashed and labelled with their condition (or `default`). Double-click a connection, or select it and press **Edit condition**, to set the condition, mark the default route, and choose First match or Every match for the source. Saving the dialog on an ordinary connection adds it to the source's routing; **Remove from conditional routing** makes it ordinary again. Ordinary connections from the same step stay separate edges. Saving writes the conditional edge to the YAML.
 - [Sample 44](contentflow-lib/samples/44-conditional-routing/README.md) runs offline and shows both modes, a default, and a join; [`PARALLEL_WORKFLOWS_GUIDE.md`](contentflow-lib/samples/PARALLEL_WORKFLOWS_GUIDE.md) documents the syntax.
 
 ## Engineering conventions added
@@ -141,7 +141,6 @@ edges:
 
 | Limitation | Effect | Workaround |
 |---|---|---|
-| A conditional connection cannot start at the pipeline's input step | The processing worker removes every edge of the input step before a run, so its targets are left unconnected | Put a step (for example the classifier) between the input step and the conditional connection, as sample 47 does |
 | A `subpipeline` step as the direct target of a conditional connection | When nothing is routed to it, it runs its inner pipeline on an empty batch instead of skipping | Put a catalog step before the sub-pipeline in the branch |
 | First match follows the order of the targets in the YAML | The designer cannot reorder a source's connections | Reorder the targets in the YAML view |
 | Conditions on join edges and `wait_strategy: first` are not supported | A join always waits for every incoming branch | Route before the branches, not at the join |

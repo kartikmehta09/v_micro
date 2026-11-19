@@ -74,6 +74,10 @@ The Agent Framework supports conditional edges, but a framework condition drops 
 | FR-008 | The designer converter MUST read and write conditional edges (targets, conditions, default, mode) and show the condition as the connection label. | AC-09 |
 | FR-009 | The designer MUST let the user edit a connection's condition, default flag and the source's mode. | AC-10 |
 | FR-010 | The guide, `FORK_FEATURES.md`, sample 47 and its tests MUST use and describe conditional edges. | AC-11 |
+| FR-011 | Branches after a conditional edge MUST start concurrently, as after a `parallel` edge (review finding, 2026-11-19). | AC-02 |
+| FR-012 | Build-time validation MUST compile every `regex_match` pattern of a conditional edge (review finding). | AC-05 |
+| FR-013 | When the worker removes an already-run input executor that is the source of a conditional edge, the edge MUST keep routing (the input executor is replaced by a pass-through step with the same id) (review finding). | AC-01 |
+| FR-014 | The designer MUST keep a source's ordinary connections (including join sources) separate from its conditional edge; only connections that belong to the conditional group are written into it (review finding). | AC-09 |
 
 ## 5. Out of scope
 

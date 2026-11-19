@@ -21,7 +21,15 @@
 ## Conductor — `main`
 - [x] T013 Merge `feature/edge-conditions-web` into `feature/edge-conditions`, then `feature/edge-conditions` into `main`; full library suite, web build
 - [x] T014 `FORK_FEATURES.md` (new feature, limitation removed), memory
-- [ ] T015 Fresh-context pre-review; live check in the sandbox if available; engagement-term scan
+- [x] T015 Fresh-context pre-review; live check in the sandbox if available; engagement-term scan
+- [x] T016 Review fixes: concurrent branches and regex validation (library), input-step pass-through (worker) — Run L; conditional group membership (designer) — Run W (FR-011 to FR-014)
+- [x] T017 Live-check fixes: layered layout for pipelines without a canvas (designer, Run W); dedup catalog version bump so existing deployments re-sync the utility category (`feature/cosmos-dedup`)
+
+## Review and live check
+
+- **Pre-review (fresh context, range `546604c..30f6081`):** no CRITICAL or HIGH; two MEDIUM (branches behind a conditional edge ran one after another: targeted messages through one fan-out group are delivered serially; the designer folded a source's ordinary connections into its conditional edge) and two LOW (an invalid `regex_match` pattern passed build-time validation; a conditional edge starting at the input step was dropped by the worker). All four fixed test-first (commits `43257f2`, `ae104bc`, `63f8f24`, `81de26f`); re-check of `30f6081..e8000e2`: no findings.
+- **Live check (CAF sandbox, `azd deploy` of `main`):** a synthetic incident-triage demo pipeline (39 steps; one `conditional_parallel` connection from the classifier with five conditions and an unconditional baseline; three branch heads fan out to their lookups; no step conditions) on a new queue. Three synthetic incidents: endpoint (no IP addresses) ran only the baseline and the endpoint branch; mailbox ran the baseline, IP reputation, user lookup and the mailbox branch; identity ran the baseline, IP reputation, user lookup and the identity branch. Every run completed on the first attempt after the old worker revision had drained (the first attempt right after deployment hit the old revision's code and succeeded on redelivery; learning LRN-20261119-mariofonteles-revision-drain). The designer opened the pipeline with the five conditions as connection labels; the live check also found the single-column layout and the dedup step drawn as a loop, both fixed (T017) and confirmed after redeployment.
+- **Final validation on `main`:** library 982 passed, 1 known failure (`test_tsv_delimiter`); worker 12 passed; catalog tests 4 passed; `npm run build` passes; converter round-trip and layout script 32/32; ESLint no new problems.
 
 ## AC evidence
 
