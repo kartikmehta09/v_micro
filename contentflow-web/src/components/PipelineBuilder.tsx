@@ -1070,6 +1070,7 @@ export const PipelineBuilder = () => {
                     onPaneClick={handlePaneClick}
                     nodeTypes={nodeTypes}
                     defaultViewport={{ x: 0, y: 0, zoom: 0.8 }}
+                    minZoom={0.1}
                     attributionPosition="bottom-left"
                     deleteKeyCode="Delete"
                     edgesFocusable={true}

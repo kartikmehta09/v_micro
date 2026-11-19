@@ -385,6 +385,156 @@ export function nodesToYaml(
   });
 }
 
+/*
+ * Layered layout for executors without a saved position (pipelines published as YAML only).
+ * Executor cards are 220 px wide and about 115 px high (sub-pipeline and for-each cards are wider and
+ * taller); connection labels sit halfway between two rows.
+ */
+// Card sizes by node type (executor cards are fixed at 220 x 117 px; sub-pipeline and for-each cards grow with
+// their content, these are typical sizes). Connection labels sit halfway between two rows.
+const LAYOUT_NODE_SIZES: Record<string, { width: number; height: number }> = {
+  executor: { width: 220, height: 120 },
+  subpipeline: { width: 360, height: 280 },
+  foreachcontent: { width: 360, height: 260 },
+};
+const LAYOUT_COLUMN_GAP = 100; // between the cards of a row
+// Targets of conditional connections show a label (up to about 192 px) at the middle of each connection, so
+// two labelled siblings need twice that between their centres
+const LAYOUT_LABELLED_COLUMN_GAP = 180;
+const LAYOUT_ROW_GAP = 80; // between rows (executor rows are 200 px apart)
+const LAYOUT_ORIGIN_X = 50;
+
+const layoutSize = (node: Node) => LAYOUT_NODE_SIZES[node.type ?? "executor"] ?? LAYOUT_NODE_SIZES.executor;
+
+/** Positions as close as possible to `desired` (least squares) with `gaps[k]` at least between neighbours k and k+1. */
+function placeRow(desired: number[], gaps: number[]): number[] {
+  const offsets: number[] = [];
+  desired.forEach((_, k) => offsets.push(k === 0 ? 0 : offsets[k - 1] + gaps[k - 1]));
+
+  // Pool adjacent violators on the positions without the minimum gaps
+  const blocks: Array<{ sum: number; count: number }> = [];
+  desired.forEach((value, k) => {
+    blocks.push({ sum: value - offsets[k], count: 1 });
+    while (blocks.length > 1) {
+      const last = blocks[blocks.length - 1];
+      const previous = blocks[blocks.length - 2];
+      if (previous.sum / previous.count <= last.sum / last.count) break;
+      previous.sum += last.sum;
+      previous.count += last.count;
+      blocks.pop();
+    }
+  });
+
+  const positions: number[] = [];
+  blocks.forEach((block) => {
+    for (let i = 0; i < block.count; i++) positions.push(block.sum / block.count + offsets[positions.length]);
+  });
+  return positions;
+}
+
+/**
+ * Deterministic layered layout: the row of an executor is its longest path from the start executors (the edges
+ * that close a cycle are ignored, executors that cannot be reached go to a last row), the order within a row
+ * follows the average position of the parents, and each row is centred on its parents. Returns the top-left
+ * position of each node.
+ */
+function layeredLayout(nodes: Node[], edges: Edge[]): Map<string, { x: number; y: number }> {
+  const ids = nodes.map((node) => node.id);
+  const sizeOf = new Map(nodes.map((node) => [node.id, layoutSize(node)] as const));
+  const index = new Map(ids.map((id, position) => [id, position] as const));
+  const childrenOf = new Map<string, string[]>(ids.map((id) => [id, []]));
+  const hasParent = new Set<string>();
+  const labelledParents = new Map<string, Set<string>>();
+  edges.forEach((edge) => {
+    const children = childrenOf.get(edge.source);
+    if (!children || !index.has(edge.target) || edge.source === edge.target || children.includes(edge.target)) return;
+    children.push(edge.target);
+    hasParent.add(edge.target);
+    if (hasEdgeCondition(edge)) {
+      labelledParents.set(edge.target, (labelledParents.get(edge.target) ?? new Set<string>()).add(edge.source));
+    }
+  });
+
+  const starts = ids.filter((id) => !hasParent.has(id));
+  const roots = starts.length > 0 ? starts : ids.slice(0, 1);
+  const keptChildren = new Map<string, string[]>(ids.map((id) => [id, []]));
+  const keptParents = new Map<string, string[]>(ids.map((id) => [id, []]));
+  const state = new Map<string, "open" | "done">();
+  const postOrder: string[] = [];
+  const visit = (id: string) => {
+    state.set(id, "open");
+    childrenOf.get(id)!.forEach((child) => {
+      if (state.get(child) === "open") return; // closes a cycle
+      keptChildren.get(id)!.push(child);
+      keptParents.get(child)!.push(id);
+      if (!state.has(child)) visit(child);
+    });
+    state.set(id, "done");
+    postOrder.push(id);
+  };
+  roots.forEach((root) => {
+    if (!state.has(root)) visit(root);
+  });
+
+  const level = new Map<string, number>(roots.map((id) => [id, 0]));
+  [...postOrder].reverse().forEach((id) => {
+    const next = (level.get(id) ?? 0) + 1;
+    keptChildren.get(id)!.forEach((child) => level.set(child, Math.max(level.get(child) ?? 0, next)));
+  });
+  const lastLevel = Math.max(0, ...level.values());
+  ids.filter((id) => !state.has(id)).forEach((id) => level.set(id, lastLevel + 1));
+
+  const rows: string[][] = [];
+  ids.forEach((id) => {
+    const rowIndex = level.get(id)!;
+    rows[rowIndex] = [...(rows[rowIndex] ?? []), id];
+  });
+
+  const shareLabelledParent = (a: string, b: string) =>
+    [...(labelledParents.get(a) ?? [])].some((parent) => labelledParents.get(b)?.has(parent));
+
+  // Horizontal positions are card centres, so a parent sits above the middle of its children
+  const centreOf = new Map<string, number>();
+  rows.forEach((row) => {
+    const ordered = row
+      .map((id) => {
+        const parentCentres = keptParents.get(id)!.map((parent) => centreOf.get(parent)!);
+        return {
+          id,
+          key: parentCentres.length > 0 ? parentCentres.reduce((sum, x) => sum + x, 0) / parentCentres.length : undefined,
+        };
+      })
+      .sort((a, b) => (a.key ?? 0) - (b.key ?? 0) || index.get(a.id)! - index.get(b.id)!);
+    const desired = ordered.map(
+      (entry, position) => entry.key ?? position * (LAYOUT_NODE_SIZES.executor.width + LAYOUT_COLUMN_GAP)
+    );
+    const gaps = ordered.slice(1).map((entry, position) => {
+      const previous = ordered[position].id;
+      const gap = shareLabelledParent(previous, entry.id) ? LAYOUT_LABELLED_COLUMN_GAP : LAYOUT_COLUMN_GAP;
+      return (sizeOf.get(previous)!.width + sizeOf.get(entry.id)!.width) / 2 + gap;
+    });
+    placeRow(desired, gaps).forEach((centre, position) => centreOf.set(ordered[position].id, centre));
+  });
+
+  const minLeft = Math.min(...ids.map((id) => centreOf.get(id)! - sizeOf.get(id)!.width / 2));
+  const rowTops: number[] = [];
+  let top = 0;
+  rows.forEach((row, rowIndex) => {
+    rowTops[rowIndex] = top;
+    top += Math.max(...row.map((id) => sizeOf.get(id)!.height)) + LAYOUT_ROW_GAP;
+  });
+
+  return new Map(
+    ids.map((id) => [
+      id,
+      {
+        x: Math.round(centreOf.get(id)! - sizeOf.get(id)!.width / 2 - minLeft + LAYOUT_ORIGIN_X),
+        y: rowTops[level.get(id)!],
+      },
+    ])
+  );
+}
+
 /**
  * Convert YAML string back to ReactFlow nodes and edges
  */
@@ -405,9 +555,10 @@ export function yamlToNodes(
     }
 
     const { pipeline } = data;
+    const executorDefs = pipeline.executors || [];
 
     // Convert executors to nodes
-    const nodes: Node[] = (pipeline.executors || []).map((executor, executorIndex) => {
+    const nodes: Node[] = executorDefs.map((executor, executorIndex) => {
       // Find the executor type from the catalog
       const executorType = executorTypes.find((et) => et.id === executor.type);
 
@@ -449,7 +600,8 @@ export function yamlToNodes(
       return {
         id: executor.id,
         type: getNodeType(executorType),
-        // Executors without a saved position get a deterministic single-column layout
+        // Placeholder for executors without a saved position (a single column, kept for execution_sequence
+        // pipelines); pipelines with explicit edges get a layered layout below
         position: executor.position || { x: 250, y: executorIndex * 150 },
         data: nodeData,
       };
@@ -582,6 +734,25 @@ export function yamlToNodes(
           });
           edgeMap.set(edgeKey, true);
         }
+      }
+    }
+
+    // Executors without a saved position are laid out in rows by their connections. Saved positions are kept;
+    // when only some executors have one, the others form their own block below the positioned ones.
+    if (executorDefs.length > 0 && (pipeline.edges || []).length > 0) {
+      const unpositioned = nodes.filter((_, position) => !executorDefs[position].position);
+      if (unpositioned.length > 0) {
+        const layout = layeredLayout(unpositioned, edges);
+        const positioned = nodes.filter((_, position) => !!executorDefs[position].position);
+        const blockX = positioned.length > 0 ? Math.min(...positioned.map((node) => node.position.x)) : LAYOUT_ORIGIN_X;
+        const blockY =
+          positioned.length > 0
+            ? Math.max(...positioned.map((node) => node.position.y + layoutSize(node).height)) + LAYOUT_ROW_GAP
+            : 0;
+        unpositioned.forEach((node) => {
+          const point = layout.get(node.id)!;
+          node.position = { x: point.x - LAYOUT_ORIGIN_X + blockX, y: point.y + blockY };
+        });
       }
     }
 
