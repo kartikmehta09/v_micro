@@ -650,6 +650,53 @@ async def test_per_step_condition_can_be_combined_with_a_conditional_edge():
 
 
 # ---------------------------------------------------------------------------
+# AC-08: sample 44 runs offline with catalog executors
+# ---------------------------------------------------------------------------
+
+
+def _load_sample_44():
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parent.parent / "samples" / "44-conditional-routing" / "conditional_example.py"
+    spec = importlib.util.spec_from_file_location("sample_44_conditional_example", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+async def _routed_by_sample(pipeline_name: str) -> Dict[str, List[str]]:
+    sample = _load_sample_44()
+    result = await sample.route_tickets(pipeline_name, sample.create_tickets())
+    assert result.status == PipelineStatus.COMPLETED, result.error
+    assert _invocations(result, "collect") == 1
+    assert not [e for e in result.events if (e.executor_id or "").startswith("__route__")]
+    return {ticket.id.canonical_id: sample.handled_by(ticket) for ticket in result.content}
+
+
+async def test_sample_44_first_match_routes_each_ticket_to_one_queue():
+    assert await _routed_by_sample("first_match_routing") == {
+        "T-100": ["billing_queue"],
+        "T-101": ["billing_queue"],
+        "T-102": ["tech_urgent_queue"],
+        "T-103": ["tech_queue"],
+        "T-104": ["general_queue"],
+        "T-105": ["general_queue"],
+    }
+
+
+async def test_sample_44_every_match_routes_each_ticket_to_every_matching_branch():
+    assert await _routed_by_sample("every_match_routing") == {
+        "T-100": ["audit_log", "billing_review", "escalate", "notify_billing"],
+        "T-101": ["audit_log", "billing_review", "notify_billing"],
+        "T-102": ["audit_log", "escalate"],
+        "T-103": ["audit_log", "triage"],
+        "T-104": ["audit_log", "triage"],
+        "T-105": ["audit_log", "escalate"],
+    }
+
+
+# ---------------------------------------------------------------------------
 # Nested routing and conditions on branch steps
 # ---------------------------------------------------------------------------
 
