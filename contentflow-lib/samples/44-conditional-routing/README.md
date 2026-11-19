@@ -72,9 +72,13 @@ edges:
   on without processing it, so a join after the branches receives a message from every branch and
   fires once. The join ignores the empty batches.
 - The factory adds an internal routing step for each conditional edge. It is not part of the pipeline
-  definition and does not appear in the events or results of `PipelineExecutor`.
+  definition and does not appear in the events or results of `PipelineExecutor`. The branches run at
+  the same time, as with a `parallel` edge.
+- A conditional edge can start at the input executor of a pipeline. When the worker resumes a pipeline
+  whose input executor already ran, it keeps that executor as a `pass_through` step so the
+  conditions still apply (otherwise it removes the input executor and its edges, as before).
 - Conditions are checked when the pipeline is built: a target without `target`, a condition that
-  cannot be parsed, two defaults, or an unknown key raise a `ValueError` that names the edge and the
-  target.
+  cannot be parsed (including an invalid `regex_match` pattern), two defaults, or an unknown key raise
+  a `ValueError` that names the edge and the target.
 
 See `samples/PARALLEL_WORKFLOWS_GUIDE.md` for more patterns.

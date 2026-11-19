@@ -11,6 +11,7 @@ Steps use ``fail_pipeline_on_error: True`` so that an error in a step fails the 
 being logged and hidden behind an unchanged item.
 """
 
+import asyncio
 import copy
 import logging
 from typing import Any, Dict, List, Optional, Union
@@ -78,11 +79,39 @@ _TAG_CONFIG = ExecutorConfig(
 )
 
 
+class BarrierExecutor(TagExecutor):
+    """
+    Test-only step that only completes once ``BarrierExecutor.barrier`` is released, which
+    happens when every party is inside a step at the same time. Branches that run one after
+    the other never release it: the wait times out and the step fails the run.
+    """
+
+    barrier: Optional[asyncio.Barrier] = None
+    timeout_seconds: float = 3.0
+
+    async def process_input(self, input, ctx):
+        await asyncio.wait_for(BarrierExecutor.barrier.wait(), timeout=BarrierExecutor.timeout_seconds)
+        return await super().process_input(input, ctx)
+
+
+_BARRIER_CONFIG = ExecutorConfig(
+    id="test_barrier",
+    name="Test barrier",
+    description="Test-only step that waits until all parallel branches are inside a step",
+    module_path=BarrierExecutor.__module__,
+    class_name="BarrierExecutor",
+    category="Test",
+    version="1.0.0",
+)
+
+
 @pytest.fixture(autouse=True)
 def _reset_calls():
     TagExecutor.calls = []
+    BarrierExecutor.barrier = None
     yield
     TagExecutor.calls = []
+    BarrierExecutor.barrier = None
 
 
 # ---------------------------------------------------------------------------
@@ -126,6 +155,7 @@ def _pipeline(executors: List[Dict[str, Any]], edges: List[Dict[str, Any]], name
 def _factory(definition: Dict[str, Any]) -> PipelineFactory:
     factory = PipelineFactory.from_pipeline_definition_dict(definition)
     factory.executor_registry.register_executor(_TAG_CONFIG)
+    factory.executor_registry.register_executor(_BARRIER_CONFIG)
     return factory
 
 
@@ -977,3 +1007,141 @@ async def test_executor_still_processes_an_ordinary_empty_list():
 
     assert TagExecutor.calls == [("step", [], "list")]
     assert not isinstance(ctx.send_message.await_args.args[0], executors_base.NotRoutedBatch)
+
+
+# ---------------------------------------------------------------------------
+# Branches run in parallel
+# ---------------------------------------------------------------------------
+#
+# Each branch head waits on a shared barrier that is only released when all of them are
+# inside the step at the same time, so the tests fail (the wait times out) when the engine
+# delivers to the branches one after the other. They do not depend on wall-clock time.
+
+BRANCH_CATEGORIES = ["A", "B", "C"]
+BRANCH_HEADS = ["head_a", "head_b", "head_c"]
+
+
+def _barrier(step_id: str) -> Dict[str, Any]:
+    return {"id": step_id, "type": "test_barrier", "settings": dict(FAIL)}
+
+
+def _parallel_branches_pipeline(edge: Dict[str, Any]) -> Dict[str, Any]:
+    executors = [_pass("classify")] + [_barrier(head) for head in BRANCH_HEADS] + [_merge()]
+    edges = [edge, {"from": BRANCH_HEADS, "to": "merge", "type": "join"}]
+    return _pipeline(executors, edges)
+
+
+def _conditional_branches(edge_type: str) -> Dict[str, Any]:
+    return {
+        "from": "classify",
+        "to": [_target(head, f"data.category == '{category}'") for head, category in zip(BRANCH_HEADS, BRANCH_CATEGORIES)],
+        "type": edge_type,
+    }
+
+
+async def _run_with_barrier(definition: Dict[str, Any], items: List[Content]):
+    BarrierExecutor.barrier = asyncio.Barrier(len(BRANCH_HEADS))
+    result = await _executor(definition).execute(items)
+    assert result.status == PipelineStatus.COMPLETED, f"branches did not run at the same time: {result.error}"
+    return result
+
+
+def _one_item_per_branch() -> List[Content]:
+    return [_item(f"i-{category}", category=category) for category in BRANCH_CATEGORIES]
+
+
+async def test_parallel_edge_branches_run_at_the_same_time():
+    # Control: proves the barrier is released when the branches really run together
+    edge = {"from": "classify", "to": BRANCH_HEADS, "type": "parallel"}
+
+    result = await _run_with_barrier(_parallel_branches_pipeline(edge), _one_item_per_branch())
+
+    assert _invocations(result, "merge") == 1
+
+
+@pytest.mark.parametrize("edge_type", ["conditional_parallel", "conditional"])
+async def test_conditional_branches_run_at_the_same_time(edge_type):
+    items = _one_item_per_branch()
+
+    result = await _run_with_barrier(_parallel_branches_pipeline(_conditional_branches(edge_type)), items)
+
+    # every item reached its own branch exactly once (a targeted message is not delivered twice)
+    assert _processed("head_a") == ["i-A"]
+    assert _processed("head_b") == ["i-B"]
+    assert _processed("head_c") == ["i-C"]
+    assert _invocations(result, "merge") == 1
+    assert sorted(_ids(result.content)) == ["i-A", "i-B", "i-C"]
+
+
+async def test_router_is_wired_with_one_single_edge_per_target():
+    workflow = await _build(_parallel_branches_pipeline(_conditional_branches("conditional")))
+
+    router_groups = [
+        group for group in workflow.edge_groups
+        if any(edge.source_id.startswith("__route__") for edge in group.edges)
+    ]
+
+    assert sorted(type(group).__name__ for group in router_groups) == ["SingleEdgeGroup"] * len(BRANCH_HEADS)
+    assert sorted(edge.target_id for group in router_groups for edge in group.edges) == sorted(BRANCH_HEADS)
+
+
+@pytest.mark.parametrize("edge_type", ["conditional_parallel", "conditional"])
+@pytest.mark.parametrize("target_count", [1, 2, 3])
+async def test_building_conditional_edges_logs_no_warning(caplog, edge_type, target_count):
+    heads = BRANCH_HEADS[:target_count]
+    executors = [_pass("classify")] + [_tag(head) for head in heads]
+    edge = {
+        "from": "classify",
+        "to": [_target(head, f"data.category == '{category}'") for head, category in zip(heads, BRANCH_CATEGORIES)],
+        "type": edge_type,
+    }
+
+    with caplog.at_level(logging.WARNING):
+        await _build(_pipeline(executors, [edge]))
+
+    assert [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING] == []
+
+
+# ---------------------------------------------------------------------------
+# Regular expressions in conditions are checked when the pipeline is built
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        "data.name regex_match '['",
+        "data.name regex_match '(unclosed'",
+        "data.category == 'A' or data.name regex_match '*bad'",
+        "data.category == 'A' and data.name regex_match '[z-a]'",
+        "data.name regex_match 5",
+    ],
+)
+async def test_invalid_regex_in_a_condition_fails_when_the_pipeline_is_built(condition):
+    edges = _edge_to(_target("path_a", condition), _target("path_b", "default"))
+
+    with pytest.raises(ValueError) as error:
+        await _build(_pipeline(BASE_EXECUTORS, edges))
+
+    for fragment in ("classify", "path_a", "regular expression"):
+        assert fragment in str(error.value), f"{fragment!r} not in {error.value}"
+
+
+async def test_invalid_regex_is_reported_for_every_match_edges_too():
+    edges = _edge_to(_target("path_a"), _target("path_b", "data.name regex_match '['"), edge_type="conditional_parallel")
+
+    with pytest.raises(ValueError, match="path_b"):
+        await _build(_pipeline(BASE_EXECUTORS, edges))
+
+
+async def test_valid_regex_in_a_condition_routes_items():
+    edges = _edge_to(
+        _target("path_a", "data.name regex_match '^inv-[0-9]+$' or data.name regex_match 'receipt'"),
+        _target("path_b", "default"),
+    )
+    items = [_item("i-1", name="inv-42"), _item("i-2", name="a receipt"), _item("i-3", name="other")]
+
+    await _run(_pipeline(BASE_EXECUTORS, edges), items)
+
+    assert _processed("path_a") == ["i-1", "i-2"]
+    assert _processed("path_b") == ["i-3"]
