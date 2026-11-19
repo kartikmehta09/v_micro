@@ -35,7 +35,8 @@ export const DEFAULT_ROUTE_CONDITION = "default";
 
 const EDGE_LABEL_MAX_LENGTH = 32;
 const PLAIN_EDGE_STYLE = { stroke: "hsl(var(--secondary))", strokeWidth: 2 };
-const CONDITIONAL_EDGE_STYLE = { stroke: "hsl(var(--primary))", strokeWidth: 2, strokeDasharray: "6 4" };
+// Conditional connections flow like the others; the colour and the condition label set them apart
+const CONDITIONAL_EDGE_STYLE = { stroke: "hsl(var(--primary))", strokeWidth: 2 };
 
 export interface PipelineYamlFormat {
   pipeline: {
@@ -93,7 +94,7 @@ function buildEdgeLabel(data: EdgeConditionData): string {
 
 /**
  * Return the edge carrying the given condition data and the presentation that matches it:
- * a dashed line and a label (the condition, or `default`) when it has a condition,
+ * the conditional colour and a label (the condition, or `default`) when it has a condition,
  * the plain connection style otherwise. Empty data makes the edge an ordinary connection (no condition,
  * default flag or routing mode). Data with only a routing mode keeps the edge in its source's conditional
  * routing as an unconditional target.
@@ -124,7 +125,7 @@ export function setEdgeConditionData(edge: Edge, data: EdgeConditionData): Edge 
 
   return {
     ...base,
-    animated: false,
+    animated: true,
     style: { ...CONDITIONAL_EDGE_STYLE },
     label: buildEdgeLabel(clean),
     labelStyle: {
@@ -139,6 +140,16 @@ export function setEdgeConditionData(edge: Edge, data: EdgeConditionData): Edge 
     labelBgBorderRadius: 4,
     ariaLabel: `Condition: ${clean.isDefault ? DEFAULT_ROUTE_CONDITION : clean.condition}`,
   };
+}
+
+/**
+ * Rebuild the presentation of the conditional connections of a saved canvas from their condition data, so
+ * canvases saved with an earlier style look like new ones. Ordinary connections are returned unchanged.
+ */
+export function restoreEdgePresentation(edges: Edge[]): Edge[] {
+  return edges.map((edge) =>
+    isInConditionalRouting(edge) ? setEdgeConditionData(edge, edge.data as EdgeConditionData) : edge
+  );
 }
 
 /**

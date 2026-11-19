@@ -52,7 +52,7 @@ import { PipelineExecutionStatus } from "@/components/pipeline/PipelineExecution
 import { PipelineExecutionsListDialog } from "@/components/pipeline/PipelineExecutionsListDialog";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { PipelineTemplate, ExecutorCatalogDefinition, Pipeline, SavePipelineRequest } from "@/types/components";
-import { nodesToYaml, yamlToNodes, applyEdgeCondition, findConditionalEdgeIssues, EdgeConditionUpdate } from "@/lib/pipelineYamlConverter";
+import { nodesToYaml, yamlToNodes, applyEdgeCondition, findConditionalEdgeIssues, restoreEdgePresentation, EdgeConditionUpdate } from "@/lib/pipelineYamlConverter";
 import { getPipelines, savePipeline as savePipelineApi, deletePipeline as deletePipelineApi, executePipeline, getExecutionHistory } from "@/lib/api/pipelinesApi";
 import { getExecutors } from "@/lib/api/executorsApi";
 import { ExecutorWithUI, enrichExecutorsWithUI } from "@/lib/executorUiMapper";
@@ -703,7 +703,7 @@ export const PipelineBuilder = () => {
         },
       };
     }));
-    setEdges(pipelineEdges);
+    setEdges(restoreEdgePresentation(pipelineEdges));
     setSelectedEdges([]);
     setCurrentPipeline(pipeline);
     setHasUnsavedChanges(false);
