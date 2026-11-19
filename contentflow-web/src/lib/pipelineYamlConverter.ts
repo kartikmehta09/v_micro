@@ -3,6 +3,38 @@ import yaml from "js-yaml";
 import type { ExecutorWithUI } from "./executorUiMapper";
 import { pipeline } from "stream";
 
+/** A target of a conditional edge: the executor id and, optionally, its routing condition. */
+export interface ConditionalEdgeTarget {
+  target: string;
+  condition?: string;
+}
+
+/**
+ * How a source routes items over its conditional connections:
+ * "first" = first match (YAML `conditional`), "all" = every match (YAML `conditional_parallel`).
+ */
+export type EdgeRoutingMode = "first" | "all";
+
+/** Condition data carried by a canvas edge (`edge.data`). */
+export interface EdgeConditionData {
+  condition?: string;
+  isDefault?: boolean;
+  routingMode?: EdgeRoutingMode;
+}
+
+export interface EdgeConditionUpdate {
+  condition?: string;
+  isDefault?: boolean;
+  routingMode: EdgeRoutingMode;
+}
+
+/** YAML condition value that marks the default route of a conditional edge. */
+export const DEFAULT_ROUTE_CONDITION = "default";
+
+const EDGE_LABEL_MAX_LENGTH = 32;
+const PLAIN_EDGE_STYLE = { stroke: "hsl(var(--secondary))", strokeWidth: 2 };
+const CONDITIONAL_EDGE_STYLE = { stroke: "hsl(var(--primary))", strokeWidth: 2, strokeDasharray: "6 4" };
+
 export interface PipelineYamlFormat {
   pipeline: {
     name?: string;
@@ -17,12 +49,159 @@ export interface PipelineYamlFormat {
     }>;
     edges: Array<{
       from: string | string[];
-      to: string | string[];
-      type?: "sequential" | "parallel" | "join" | "conditional";
+      to: string | Array<string | ConditionalEdgeTarget>;
+      type?: "sequential" | "parallel" | "join" | "conditional" | "conditional_parallel";
       wait_strategy?: "all" | "any";
       description?: string;
     }>;
     execution_sequence?: string[];
+  };
+}
+
+type YamlEdge = PipelineYamlFormat["pipeline"]["edges"][number];
+
+const isTargetObject = (value: unknown): value is ConditionalEdgeTarget =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** True when the edge carries a condition or is the default route. */
+export function hasEdgeCondition(edge: Edge): boolean {
+  const data = edge.data as EdgeConditionData | undefined;
+  return !!data?.isDefault || !!data?.condition?.trim();
+}
+
+function buildEdgeLabel(data: EdgeConditionData): string {
+  const text = data.isDefault ? DEFAULT_ROUTE_CONDITION : (data.condition ?? "").replace(/\s+/g, " ").trim();
+  return text.length > EDGE_LABEL_MAX_LENGTH ? `${text.slice(0, EDGE_LABEL_MAX_LENGTH - 1).trimEnd()}…` : text;
+}
+
+/**
+ * Return the edge carrying the given condition data and the presentation that matches it:
+ * a dashed line and a label (the condition, or `default`) when it has a condition,
+ * the plain connection style otherwise. Empty data removes the condition from the edge.
+ */
+export function setEdgeConditionData(edge: Edge, data: EdgeConditionData): Edge {
+  const clean: EdgeConditionData = {};
+  const condition = data.isDefault ? undefined : data.condition?.trim() || undefined;
+  if (condition) clean.condition = condition;
+  if (data.isDefault) clean.isDefault = true;
+  if (data.routingMode) clean.routingMode = data.routingMode;
+
+  const nextData: Record<string, unknown> = { ...(edge.data ?? {}) };
+  delete nextData.condition;
+  delete nextData.isDefault;
+  delete nextData.routingMode;
+  Object.assign(nextData, clean);
+
+  // Drop the previous label and data; they are rebuilt from the condition below
+  const {
+    label, labelStyle, labelShowBg, labelBgStyle, labelBgPadding, labelBgBorderRadius, ariaLabel, data: previousData,
+    ...rest
+  } = edge;
+  const base: Edge = Object.keys(nextData).length > 0 ? { ...rest, data: nextData } : rest;
+
+  if (!hasEdgeCondition({ ...base, data: clean } as Edge)) {
+    return { ...base, animated: true, style: { ...PLAIN_EDGE_STYLE } };
+  }
+
+  return {
+    ...base,
+    animated: false,
+    style: { ...CONDITIONAL_EDGE_STYLE },
+    label: buildEdgeLabel(clean),
+    labelStyle: {
+      fontSize: 11,
+      fontWeight: 600,
+      fontStyle: clean.isDefault ? "italic" : "normal",
+      fill: "hsl(var(--foreground))",
+    },
+    labelShowBg: true,
+    labelBgStyle: { fill: "hsl(var(--card))", stroke: "hsl(var(--primary))", strokeWidth: 1 },
+    labelBgPadding: [6, 3],
+    labelBgBorderRadius: 4,
+    ariaLabel: `Condition: ${clean.isDefault ? DEFAULT_ROUTE_CONDITION : clean.condition}`,
+  };
+}
+
+/**
+ * Apply an edit of the condition dialog: set the condition or default flag of one connection and the
+ * routing mode of its source. When no connection of the source keeps a condition, all of them go
+ * back to plain connections.
+ */
+export function applyEdgeCondition(edges: Edge[], edgeId: string, update: EdgeConditionUpdate): Edge[] {
+  const edited = edges.find((edge) => edge.id === edgeId);
+  if (!edited) return edges;
+
+  const fieldsOf = (edge: Edge): EdgeConditionData => {
+    const data = edge.data as EdgeConditionData | undefined;
+    return edge.id === edgeId
+      ? { condition: update.condition, isDefault: update.isDefault }
+      : { condition: data?.condition, isDefault: data?.isDefault };
+  };
+
+  const sourceIsConditional = edges
+    .filter((edge) => edge.source === edited.source)
+    .some((edge) => hasEdgeCondition({ ...edge, data: fieldsOf(edge) } as Edge));
+
+  return edges.map((edge) =>
+    edge.source !== edited.source
+      ? edge
+      : setEdgeConditionData(edge, sourceIsConditional ? { ...fieldsOf(edge), routingMode: update.routingMode } : {})
+  );
+}
+
+/** Routing mode of a source from its outgoing connections ("all" when none records one). */
+export function getSourceRoutingMode(outgoing: Edge[]): EdgeRoutingMode {
+  const recorded = outgoing
+    .map((edge) => (edge.data as EdgeConditionData | undefined)?.routingMode)
+    .find((mode) => mode === "first" || mode === "all");
+  return recorded ?? "all";
+}
+
+/**
+ * Problems that make the conditional connections of a pipeline invalid (the pipeline engine rejects them
+ * when it builds the pipeline). `nodeName` turns an executor id into a readable name.
+ */
+export function findConditionalEdgeIssues(edges: Edge[], nodeName: (nodeId: string) => string = (id) => id): string[] {
+  const outgoingBySource = new Map<string, Edge[]>();
+  edges.forEach((edge) => {
+    outgoingBySource.set(edge.source, [...(outgoingBySource.get(edge.source) ?? []), edge]);
+  });
+
+  const issues: string[] = [];
+  outgoingBySource.forEach((outgoing, source) => {
+    if (!outgoing.some(hasEdgeCondition)) return;
+
+    const defaults = outgoing.filter((edge) => (edge.data as EdgeConditionData | undefined)?.isDefault);
+    if (defaults.length > 1) {
+      issues.push(`"${nodeName(source)}" has more than one default connection.`);
+    }
+    if (getSourceRoutingMode(outgoing) === "first") {
+      outgoing
+        .filter((edge) => !hasEdgeCondition(edge))
+        .forEach((edge) => {
+          issues.push(
+            `First match: the connection "${nodeName(source)}" → "${nodeName(edge.target)}" needs a condition or must be the default route.`
+          );
+        });
+    }
+  });
+  return issues;
+}
+
+function toConditionalYamlEdge(source: string, outgoing: Edge[]): YamlEdge {
+  return {
+    from: source,
+    to: outgoing.map((edge) => {
+      const data = edge.data as EdgeConditionData | undefined;
+      const target: ConditionalEdgeTarget = { target: edge.target };
+      if (data?.isDefault) {
+        target.condition = DEFAULT_ROUTE_CONDITION;
+      } else if (data?.condition?.trim()) {
+        target.condition = data.condition.trim();
+      }
+      return target;
+    }),
+    type: getSourceRoutingMode(outgoing) === "first" ? "conditional" : "conditional_parallel",
   };
 }
 
@@ -35,6 +214,9 @@ export function nodesToYaml(
   pipelineName?: string,
   pipelineDescription?: string
 ): string {
+  // Sources with a condition (or default) on a connection are written as one conditional edge
+  const conditionalSources = new Set(edges.filter(hasEdgeCondition).map((edge) => edge.source));
+
   // Group edges by source to detect parallel patterns
   const edgesBySource = new Map<string, string[]>();
   const edgesByTarget = new Map<string, string[]>();
@@ -46,7 +228,8 @@ export function nodesToYaml(
     }
     edgesBySource.get(edge.source)!.push(edge.target);
     
-    // Group by target
+    // Group by target (conditional connections are not part of a join)
+    if (conditionalSources.has(edge.source)) return;
     if (!edgesByTarget.has(edge.target)) {
       edgesByTarget.set(edge.target, []);
     }
@@ -54,16 +237,23 @@ export function nodesToYaml(
   });
   
   // Convert edges to YAML format
-  const yamlEdges: Array<{
-    from: string | string[];
-    to: string | string[];
-    type?: "sequential" | "parallel" | "join";
-    wait_strategy?: "all";
-  }> = [];
+  const yamlEdges: YamlEdge[] = [];
   
   const processedPairs = new Set<string>();
   
   edges.forEach((edge) => {
+    // Conditional connections: one edge per source with a target object per connection
+    if (conditionalSources.has(edge.source)) {
+      const pairKey = `conditional:${edge.source}`;
+      if (!processedPairs.has(pairKey)) {
+        yamlEdges.push(
+          toConditionalYamlEdge(edge.source, edges.filter((candidate) => candidate.source === edge.source))
+        );
+        processedPairs.add(pairKey);
+      }
+      return;
+    }
+
     const sourceTargets = edgesBySource.get(edge.source) || [];
     const targetSources = edgesByTarget.get(edge.target) || [];
     
@@ -230,10 +420,51 @@ export function yamlToNodes(
     (pipeline.edges || []).forEach((edgeDef, index) => {
       const from = edgeDef.from;
       const to = edgeDef.to;
-      
+      const targets = Array.isArray(to) ? to : isTargetObject(to) ? [to] : [];
+
+      // Conditional edge: `to` holds target objects ({ target, condition? }), one canvas edge per target
+      if (targets.some(isTargetObject)) {
+        if (typeof from !== "string") {
+          throw new Error("A conditional edge needs a single source in 'from'");
+        }
+        // `conditional` (also the default for target objects) = first match, `conditional_parallel` = every match
+        const routingMode: EdgeRoutingMode =
+          edgeDef.type === "conditional_parallel" || edgeDef.type === "parallel" ? "all" : "first";
+
+        targets.forEach((entry) => {
+          const targetId = isTargetObject(entry) ? entry.target : entry;
+          if (typeof targetId !== "string" || targetId === "") {
+            throw new Error(`An edge from '${from}' has a target without a 'target' id`);
+          }
+          const rawCondition = isTargetObject(entry) && entry.condition != null ? String(entry.condition).trim() : "";
+          const data: EdgeConditionData = { routingMode };
+          if (rawCondition.toLowerCase() === DEFAULT_ROUTE_CONDITION) {
+            data.isDefault = true;
+          } else if (rawCondition) {
+            data.condition = rawCondition;
+          }
+
+          const edgeKey = `${from}->${targetId}`;
+          if (!edgeMap.has(edgeKey)) {
+            edges.push(
+              setEdgeConditionData(
+                {
+                  id: `${from}-${targetId}-${edges.length}`,
+                  source: from,
+                  target: targetId,
+                  type: "default",
+                  markerEnd: { type: MarkerType.ArrowClosed },
+                },
+                data
+              )
+            );
+            edgeMap.set(edgeKey, true);
+          }
+        });
+      }
       // Handle parallel edges: from -> [to1, to2, to3]
-      if (typeof from === "string" && Array.isArray(to)) {
-        to.forEach((target) => {
+      else if (typeof from === "string" && Array.isArray(to)) {
+        (to as string[]).forEach((target) => {
           const edgeKey = `${from}->${target}`;
           if (!edgeMap.has(edgeKey)) {
             edges.push({
