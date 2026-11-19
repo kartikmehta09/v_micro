@@ -71,3 +71,6 @@ def test_cosmos_db_dedup_is_a_utility_step():
 
     # Lower case: the designer's icon and colour tables are keyed on "utility".
     assert by_id["cosmos_db_dedup"]["category"] == "utility"
+    # The API copies a catalog entry into Cosmos DB only when its version changes, so existing
+    # deployments keep the old "control_flow" category (shown as a loop) unless the version moves on.
+    assert by_id["cosmos_db_dedup"]["version"] != "1.0"
