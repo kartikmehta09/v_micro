@@ -14,12 +14,12 @@ being logged and hidden behind an unchanged item.
 import asyncio
 import copy
 import logging
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Sequence, Union
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from agent_framework import WorkflowContext
+from agent_framework import WorkflowContext, handler
 
 from contentflow.executors import ExecutorConfig
 from contentflow.executors import base as executors_base
@@ -105,12 +105,54 @@ _BARRIER_CONFIG = ExecutorConfig(
 )
 
 
+class RawStepExecutor(BaseExecutor):
+    """
+    Test-only step that does not recognize not-routed batches: its handler replaces the one of
+    ``BaseExecutor`` and processes every list it receives, an empty one too (like a step that is
+    not a ``BaseExecutor``). It records ``(id, item ids, is a not-routed batch)`` per call and
+    marks the items it gets with its id.
+    """
+
+    calls: List[tuple] = []
+
+    async def process_input(self, input, ctx):
+        raise NotImplementedError
+
+    @handler
+    async def handle_content(
+        self,
+        input: Union[Content, List[Content]],
+        ctx: WorkflowContext[Union[Content, List[Content]], Union[Content, List[Content]]],
+    ) -> None:
+        items = input if isinstance(input, list) else [input]
+        RawStepExecutor.calls.append(
+            (self.id, [item.id.canonical_id for item in items], isinstance(input, executors_base.NotRoutedBatch))
+        )
+        for item in items:
+            item.data.setdefault("visited", []).append(self.id)
+        await ctx.send_message(input)
+        await ctx.yield_output(input)
+
+
+_RAW_CONFIG = ExecutorConfig(
+    id="test_raw",
+    name="Test raw step",
+    description="Test-only step that does not recognize not-routed batches and processes every list it receives",
+    module_path=RawStepExecutor.__module__,
+    class_name="RawStepExecutor",
+    category="Test",
+    version="1.0.0",
+)
+
+
 @pytest.fixture(autouse=True)
 def _reset_calls():
     TagExecutor.calls = []
+    RawStepExecutor.calls = []
     BarrierExecutor.barrier = None
     yield
     TagExecutor.calls = []
+    RawStepExecutor.calls = []
     BarrierExecutor.barrier = None
 
 
@@ -152,25 +194,28 @@ def _pipeline(executors: List[Dict[str, Any]], edges: List[Dict[str, Any]], name
     return {"name": name, "executors": executors, "edges": edges}
 
 
-def _factory(definition: Dict[str, Any]) -> PipelineFactory:
+def _factory(definition: Dict[str, Any], subpipelines: Sequence[Dict[str, Any]] = ()) -> PipelineFactory:
     factory = PipelineFactory.from_pipeline_definition_dict(definition)
     factory.executor_registry.register_executor(_TAG_CONFIG)
     factory.executor_registry.register_executor(_BARRIER_CONFIG)
+    factory.executor_registry.register_executor(_RAW_CONFIG)
+    for subpipeline in subpipelines:
+        factory._pipeline_configs[subpipeline["name"]] = subpipeline
     return factory
 
 
-def _executor(definition: Dict[str, Any]) -> PipelineExecutor:
-    return PipelineExecutor(factory=_factory(definition), pipeline_name=definition["name"])
+def _executor(definition: Dict[str, Any], subpipelines: Sequence[Dict[str, Any]] = ()) -> PipelineExecutor:
+    return PipelineExecutor(factory=_factory(definition, subpipelines), pipeline_name=definition["name"])
 
 
-async def _run(definition: Dict[str, Any], message):
-    result = await _executor(definition).execute(message)
+async def _run(definition: Dict[str, Any], message, subpipelines: Sequence[Dict[str, Any]] = ()):
+    result = await _executor(definition, subpipelines).execute(message)
     assert result.status == PipelineStatus.COMPLETED, result.error
     return result
 
 
-async def _build(definition: Dict[str, Any]):
-    return await _factory(definition).create_pipeline(definition["name"])
+async def _build(definition: Dict[str, Any], subpipelines: Sequence[Dict[str, Any]] = ()):
+    return await _factory(definition, subpipelines).create_pipeline(definition["name"])
 
 
 def _processed(step_id: str) -> List[str]:
@@ -1145,3 +1190,270 @@ async def test_valid_regex_in_a_condition_routes_items():
 
     assert _processed("path_a") == ["i-1", "i-2"]
     assert _processed("path_b") == ["i-3"]
+
+
+# ---------------------------------------------------------------------------
+# Sub-pipelines pass a not-routed batch on without running their inner pipeline
+# ---------------------------------------------------------------------------
+#
+# A ``subpipeline`` step is not a BaseExecutor. Two inner pipelines are used: one that starts
+# with a catalog step (which would pass the batch on by itself) and one that starts with a
+# step that does not recognize not-routed batches and would process the empty batch.
+
+INNER_TAGS = {
+    "name": "inner_tags",
+    "executors": [_tag("inner_t1"), _tag("inner_t2")],
+    "execution_sequence": ["inner_t1", "inner_t2"],
+}
+INNER_RAW = {
+    "name": "inner_raw",
+    "executors": [{"id": "inner_r1", "type": "test_raw", "settings": {}}],
+    "execution_sequence": ["inner_r1"],
+}
+INNER_PIPELINES = {"tags": INNER_TAGS, "raw": INNER_RAW}
+INNER_KINDS = list(INNER_PIPELINES)
+
+
+def _sub(step_id: str, pipeline: str, **settings) -> Dict[str, Any]:
+    return {"id": step_id, "type": "subpipeline", "settings": {"pipeline": pipeline, **settings}}
+
+
+def _inner_calls() -> List[tuple]:
+    """Calls of the steps of the inner pipelines: ``(id, item ids)``, in no particular order."""
+    tagged = [(sid, ids) for sid, ids, _shape in TagExecutor.calls if sid.startswith("inner_")]
+    raw = [(sid, ids) for sid, ids, _marker in RawStepExecutor.calls]
+    return tagged + raw
+
+
+def _sub_branch_pipeline(kind: str, edge_type: str = "conditional_parallel", sub_step: Optional[Dict[str, Any]] = None):
+    """classify -> [sub (category A) | b_step (category B)] -> merge -> after"""
+    sub_step = sub_step or _sub("sub_a", INNER_PIPELINES[kind]["name"])
+    executors = [_pass("classify"), sub_step, _tag("b_step"), _merge(), _tag("after")]
+    edges = [
+        {
+            "from": "classify",
+            "to": [_target(sub_step["id"], "data.category == 'A'"), _target("b_step", "data.category == 'B'")],
+            "type": edge_type,
+        },
+        {"from": [sub_step["id"], "b_step"], "to": "merge", "type": "join"},
+        {"from": "merge", "to": "after"},
+    ]
+    return _pipeline(executors, edges), [INNER_PIPELINES[kind]]
+
+
+@pytest.mark.parametrize("kind", INNER_KINDS)
+@pytest.mark.parametrize("edge_type", ["conditional", "conditional_parallel"])
+async def test_sub_pipeline_is_not_run_when_nothing_is_routed_to_it_and_the_join_fires_once(kind, edge_type):
+    definition, subpipelines = _sub_branch_pipeline(kind, edge_type)
+
+    result = await _run(definition, [_item("i-b", category="B")], subpipelines)
+
+    assert _inner_calls() == []
+    assert _processed("b_step") == ["i-b"]
+    assert _invocations(result, "merge") == 1
+    assert _ids(result.content) == ["i-b"]
+
+
+@pytest.mark.parametrize("kind", INNER_KINDS)
+async def test_sub_pipeline_passes_the_not_routed_batch_on_so_steps_after_the_join_are_not_called(kind):
+    definition, subpipelines = _sub_branch_pipeline(kind)
+
+    result = await _run(definition, [_item("i-z", category="Z")], subpipelines)
+
+    # nothing is routed to either branch: the sub-pipeline step and the join forward the marker
+    assert _inner_calls() == []
+    assert TagExecutor.calls == []
+    assert _invocations(result, "merge") == 1
+    assert _invocations(result, "after") == 1
+
+
+@pytest.mark.parametrize("kind", INNER_KINDS)
+@pytest.mark.parametrize("edge_type", ["conditional", "conditional_parallel"])
+async def test_sub_pipeline_runs_as_before_when_items_are_routed_to_it(kind, edge_type):
+    definition, subpipelines = _sub_branch_pipeline(kind, edge_type)
+    items = [_item("i-a", category="A"), _item("i-b", category="B")]
+
+    result = await _run(definition, items, subpipelines)
+
+    inner_ids = ["inner_t1", "inner_t2"] if kind == "tags" else ["inner_r1"]
+    assert sorted(set(sid for sid, _ids_ in _inner_calls())) == sorted(inner_ids)
+    assert all(ids == ["i-a"] for _sid, ids in _inner_calls())
+    assert _processed("b_step") == ["i-b"]
+    assert _invocations(result, "merge") == 1
+    assert sorted(_ids(result.content)) == ["i-a", "i-b"]
+    assert items[0].data["visited"] == inner_ids + ["after"]
+    assert items[1].data["visited"] == ["b_step", "after"]
+
+
+@pytest.mark.parametrize("kind", INNER_KINDS)
+async def test_sub_pipeline_runs_and_the_other_branch_is_skipped_when_only_the_sub_pipeline_is_routed(kind):
+    definition, subpipelines = _sub_branch_pipeline(kind)
+
+    result = await _run(definition, [_item("i-a", category="A")], subpipelines)
+
+    assert _inner_calls() and all(ids == ["i-a"] for _sid, ids in _inner_calls())
+    assert not _called("b_step")
+    assert _invocations(result, "merge") == 1
+    assert _ids(result.content) == ["i-a"]
+
+
+@pytest.mark.parametrize("kind", INNER_KINDS)
+async def test_sub_pipeline_that_is_the_second_step_of_a_branch_passes_the_not_routed_batch_on(kind):
+    executors = [
+        _pass("classify"),
+        _tag("a1"),
+        _sub("sub_a2", INNER_PIPELINES[kind]["name"]),
+        _tag("b1"),
+        _tag("b2"),
+        _merge(),
+    ]
+    edges = [
+        {
+            "from": "classify",
+            "to": [_target("a1", "data.category == 'A'"), _target("b1", "data.category == 'B'")],
+            "type": "conditional_parallel",
+        },
+        {"from": "a1", "to": "sub_a2"},
+        {"from": "b1", "to": "b2"},
+        {"from": ["sub_a2", "b2"], "to": "merge", "type": "join"},
+    ]
+    definition = _pipeline(executors, edges)
+
+    result = await _run(definition, [_item("i-b", category="B")], [INNER_PIPELINES[kind]])
+
+    assert not _called("a1")
+    assert _inner_calls() == []
+    assert _processed("b2") == ["i-b"]
+    assert _invocations(result, "merge") == 1
+    assert _ids(result.content) == ["i-b"]
+
+
+@pytest.mark.parametrize("kind", INNER_KINDS)
+async def test_sub_pipeline_that_is_the_second_step_of_a_branch_runs_when_items_are_routed(kind):
+    executors = [_pass("classify"), _tag("a1"), _sub("sub_a2", INNER_PIPELINES[kind]["name"]), _tag("b1"), _merge()]
+    edges = [
+        {
+            "from": "classify",
+            "to": [_target("a1", "data.category == 'A'"), _target("b1", "data.category == 'B'")],
+            "type": "conditional_parallel",
+        },
+        {"from": "a1", "to": "sub_a2"},
+        {"from": ["sub_a2", "b1"], "to": "merge", "type": "join"},
+    ]
+
+    result = await _run(_pipeline(executors, edges), [_item("i-a", category="A")], [INNER_PIPELINES[kind]])
+
+    assert _processed("a1") == ["i-a"]
+    assert {sid for sid, _ids_ in _inner_calls()} >= {"inner_t1" if kind == "tags" else "inner_r1"}
+    assert not _called("b1")
+    assert _invocations(result, "merge") == 1
+    assert _ids(result.content) == ["i-a"]
+
+
+@pytest.mark.parametrize("kind", INNER_KINDS)
+async def test_sub_pipeline_with_direct_output_is_not_run_when_nothing_is_routed_to_it(kind):
+    # With allow_direct_output the outputs are not sent to the next steps, so there is no join here
+    sub_step = _sub("sub_a", INNER_PIPELINES[kind]["name"], allow_direct_output=True)
+    executors = [_pass("classify"), sub_step, _tag("b_step")]
+    edges = [
+        {
+            "from": "classify",
+            "to": [_target("sub_a", "data.category == 'A'"), _target("b_step", "data.category == 'B'")],
+            "type": "conditional_parallel",
+        }
+    ]
+
+    result = await _run(_pipeline(executors, edges), [_item("i-b", category="B")], [INNER_PIPELINES[kind]])
+
+    assert _inner_calls() == []
+    assert _processed("b_step") == ["i-b"]
+    assert _ids(result.content) == ["i-b"]
+
+
+async def test_sub_pipeline_with_direct_output_still_runs_when_items_are_routed_to_it():
+    sub_step = _sub("sub_a", INNER_RAW["name"], allow_direct_output=True)
+    executors = [_pass("classify"), sub_step, _tag("b_step")]
+    edges = [
+        {
+            "from": "classify",
+            "to": [_target("sub_a", "data.category == 'A'"), _target("b_step", "data.category == 'B'")],
+            "type": "conditional_parallel",
+        }
+    ]
+
+    await _run(_pipeline(executors, edges), [_item("i-a", category="A")], [INNER_RAW])
+
+    assert RawStepExecutor.calls == [("inner_r1", ["i-a"], False)]
+    assert not _called("b_step")
+
+
+async def test_sub_pipeline_given_an_ordinary_empty_list_still_runs():
+    # Only the not-routed marker is skipped; a run started with [] still goes through the inner pipeline
+    definition = {"name": "routing", "executors": [_sub("sub", INNER_RAW["name"])], "execution_sequence": ["sub"]}
+
+    await _run(definition, [], [INNER_RAW])
+
+    assert RawStepExecutor.calls == [("inner_r1", [], False)]
+
+
+async def test_building_a_pipeline_with_a_sub_pipeline_logs_no_warning(caplog):
+    definition, subpipelines = _sub_branch_pipeline("raw")
+
+    with caplog.at_level(logging.WARNING):
+        await _build(definition, subpipelines)
+
+    assert [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING] == []
+
+
+async def _sub_pipeline_executor(allow_direct_output: bool):
+    from contentflow.pipeline._subworkflow import SubPipelineExecutor
+
+    inner = await _build(INNER_RAW)
+    return SubPipelineExecutor(inner, id="sub", allow_direct_output=allow_direct_output), inner
+
+
+def _mock_context() -> MagicMock:
+    ctx = MagicMock()
+    ctx.send_message = AsyncMock()
+    ctx.yield_output = AsyncMock()
+    return ctx
+
+
+async def test_sub_pipeline_executor_sends_a_fresh_not_routed_batch_without_running_the_inner_workflow():
+    executor, inner = await _sub_pipeline_executor(allow_direct_output=False)
+    marker = _marker()
+    ctx = _mock_context()
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(inner, "run", AsyncMock(side_effect=AssertionError("the inner workflow must not run")))
+        await executor._find_handler(marker)(marker, ctx)
+
+    ctx.send_message.assert_awaited_once()
+    sent = ctx.send_message.await_args.args[0]
+    assert isinstance(sent, executors_base.NotRoutedBatch) and sent is not marker
+    ctx.yield_output.assert_not_awaited()
+
+
+async def test_sub_pipeline_executor_with_direct_output_sends_and_yields_nothing_for_a_not_routed_batch():
+    executor, inner = await _sub_pipeline_executor(allow_direct_output=True)
+    marker = _marker()
+    ctx = _mock_context()
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(inner, "run", AsyncMock(side_effect=AssertionError("the inner workflow must not run")))
+        await executor._find_handler(marker)(marker, ctx)
+
+    ctx.send_message.assert_not_awaited()
+    ctx.yield_output.assert_not_awaited()
+
+
+async def test_sub_pipeline_executor_has_one_handler_for_any_input_and_keeps_the_framework_input_types():
+    from agent_framework import WorkflowExecutor
+
+    executor, inner = await _sub_pipeline_executor(allow_direct_output=False)
+    reference = WorkflowExecutor(inner, id="reference")
+
+    assert executor.input_types == reference.input_types
+    assert executor.output_types == reference.output_types
+    assert sorted(spec["name"] for spec in executor._handler_specs) == sorted(spec["name"] for spec in reference._handler_specs)
+
