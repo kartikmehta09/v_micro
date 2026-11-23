@@ -15,7 +15,7 @@ import yaml
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
-from agent_framework import Workflow, WorkflowBuilder, WorkflowExecutor
+from agent_framework import Workflow, WorkflowBuilder
 
 from contentflow.utils.secure_condition_evaluator import (
     ComparisonOperator,
@@ -25,6 +25,7 @@ from contentflow.utils.secure_condition_evaluator import (
 
 from ..executors import ExecutorRegistry, ExecutorInstanceConfig
 from ._routing import ROUTER_ID_PREFIX, ConditionalRouter, RouteTarget, is_router_id, router_id_for
+from ._subworkflow import SubPipelineExecutor
 
 logger = logging.getLogger("contentflow.lib.pipeline.factory")
 
@@ -352,7 +353,7 @@ class PipelineFactory:
         following the agent-framework pattern for WorkflowBuilder.register_executor().
         
         Supports dynamic (ExecutorRegistry) loading.
-        Also handles subworkflow executors by wrapping them in WorkflowExecutor.
+        Also handles subworkflow executors by wrapping them in SubPipelineExecutor.
         
         Args:
             pipeline_config: Pipeline configuration dict
@@ -392,9 +393,9 @@ class PipelineFactory:
                     # Get allow_direct_output setting (default False)
                     allow_direct_output = exec_def.get('settings', {}).get('allow_direct_output', False)
                     
-                    # Create lambda that returns a WorkflowExecutor wrapping the subworkflow
+                    # Create lambda that returns a SubPipelineExecutor wrapping the subworkflow
                     # Use default arguments to capture variables properly in closure
-                    executor_factories[executor_id] = lambda sw=subworkflow, eid=executor_id, ado=allow_direct_output: WorkflowExecutor(
+                    executor_factories[executor_id] = lambda sw=subworkflow, eid=executor_id, ado=allow_direct_output: SubPipelineExecutor(
                         sw,
                         id=eid,
                         allow_direct_output=ado

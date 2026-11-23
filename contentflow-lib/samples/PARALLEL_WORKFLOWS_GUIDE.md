@@ -559,8 +559,10 @@ Rules:
   At run time, a condition that cannot be evaluated for an item (for example `data.score > 5` when
   `data.score` is missing) fails the run: make sure the step before the edge sets the fields the
   conditions use.
-- **Subpipelines.** Targets and branch steps should be catalog executors: a `subpipeline` step does
-  not recognize a not-routed batch, so it is run with the empty batch instead of being skipped.
+- **Subpipelines.** A `subpipeline` step passes a not-routed batch on too, without running its inner
+  pipeline, so it can be a target or a later step of a branch like any other step. With
+  `allow_direct_output: true` the step yields its outputs instead of sending them to the next steps,
+  so it has nothing to pass on and a `join` cannot wait for it.
 
 ## Complete Example: Multi-Pattern Workflow
 
