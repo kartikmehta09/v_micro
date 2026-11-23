@@ -45,6 +45,7 @@ import { toast } from "sonner";
 import { ExecutorNode } from "@/components/pipeline/ExecutorNode";
 import { SubPipelineNode } from "@/components/pipeline/SubPipelineNode";
 import { ForEachContentNode } from "@/components/pipeline/ForEachContentNode";
+import { ConditionalEdge } from "@/components/pipeline/ConditionalEdge";
 import { ExecutorConfigDialog } from "@/components/pipeline/ExecutorConfigDialog";
 import { EdgeConditionDialog } from "@/components/EdgeConditionDialog";
 import { PipelineSaveDialog, PipelineSaveDialogDataProps } from "@/components/pipeline/PipelineSaveDialog";
@@ -54,7 +55,7 @@ import { PipelineExecutionStatus } from "@/components/pipeline/PipelineExecution
 import { PipelineExecutionsListDialog } from "@/components/pipeline/PipelineExecutionsListDialog";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { PipelineTemplate, ExecutorCatalogDefinition, Pipeline, SavePipelineRequest } from "@/types/components";
-import { nodesToYaml, yamlToNodes, applyEdgeCondition, findConditionalEdgeIssues, restoreEdgePresentation, EdgeConditionUpdate } from "@/lib/pipelineYamlConverter";
+import { nodesToYaml, yamlToNodes, applyEdgeCondition, findConditionalEdgeIssues, restoreEdgePresentation, EdgeConditionUpdate, CONDITIONAL_EDGE_TYPE } from "@/lib/pipelineYamlConverter";
 import { getPipelines, savePipeline as savePipelineApi, deletePipeline as deletePipelineApi, executePipeline, getExecutionHistory } from "@/lib/api/pipelinesApi";
 import { getExecutors } from "@/lib/api/executorsApi";
 import { ExecutorWithUI, enrichExecutorsWithUI } from "@/lib/executorUiMapper";
@@ -64,6 +65,10 @@ const nodeTypes = {
   executor: ExecutorNode,
   subpipeline: SubPipelineNode,
   foreachcontent: ForEachContentNode,
+};
+
+const edgeTypes = {
+  [CONDITIONAL_EDGE_TYPE]: ConditionalEdge,
 };
 
 // A loaded pipeline is fitted to the canvas; the maximum zoom keeps small pipelines from being enlarged
@@ -1098,6 +1103,7 @@ export const PipelineBuilder = () => {
                     onEdgeDoubleClick={handleEdgeDoubleClick}
                     onPaneClick={handlePaneClick}
                     nodeTypes={nodeTypes}
+                    edgeTypes={edgeTypes}
                     defaultViewport={{ x: 0, y: 0, zoom: 0.8 }}
                     minZoom={0.1}
                     attributionPosition="bottom-left"
