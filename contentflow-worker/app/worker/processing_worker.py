@@ -395,6 +395,8 @@ class ContentProcessingWorker:
             if status == "running":
                 execution["started_at"] = datetime.now(timezone.utc).isoformat()
                 execution["status_message"] = "Execution is running"
+                # A retried task starts again: drop the outcome of the earlier attempt
+                execution["completed_at"] = None
             elif status in ["completed", "failed"]:
                 execution["completed_at"] = datetime.now(timezone.utc).isoformat()
                 execution["status_message"] = f"Execution {status}"
@@ -402,6 +404,8 @@ class ContentProcessingWorker:
             if error:
                 execution["error"] = error
                 execution["status_message"] = f"Execution failed. View error details."
+            elif status in ["running", "completed"]:
+                execution["error"] = None
             
             execution["processing_worker_id"] = self.name
             execution['updated_at'] = datetime.now(timezone.utc).isoformat()
