@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from "react";
+import { useState, useCallback, useEffect, useRef } from "react";
 import ReactFlow, {
   Node,
   Edge,
@@ -10,6 +10,8 @@ import ReactFlow, {
   Connection,
   MarkerType,
   BackgroundVariant,
+  FitViewOptions,
+  ReactFlowInstance,
   useReactFlow, useNodesInitialized
 } from "reactflow";
 import "reactflow/dist/style.css";
@@ -64,6 +66,9 @@ const nodeTypes = {
   foreachcontent: ForEachContentNode,
 };
 
+// A loaded pipeline is fitted to the canvas; the maximum zoom keeps small pipelines from being enlarged
+const FIT_VIEW_OPTIONS: FitViewOptions = { padding: 0.1, maxZoom: 1 };
+
 export const PipelineBuilder = () => {
   const [nodes, setNodes, onNodesChange] = useNodesState([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState([]);
@@ -86,6 +91,10 @@ export const PipelineBuilder = () => {
   const [loadDialogOpen, setLoadDialogOpen] = useState(false);
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+
+  // Canvas instance and the pending "fit the view to the pipeline just loaded"
+  const [flowInstance, setFlowInstance] = useState<ReactFlowInstance | null>(null);
+  const fitOnLoadRef = useRef(false);
   
   // YAML view state
   const [viewMode, setViewMode] = useState<"canvas" | "yaml">("canvas");
@@ -223,6 +232,23 @@ export const PipelineBuilder = () => {
     }
   }, [viewMode, nodes, edges, currentPipeline]);
 
+  // The canvas is unmounted in the YAML view: forget its instance until the canvas initializes again
+  useEffect(() => {
+    if (viewMode !== "canvas") setFlowInstance(null);
+  }, [viewMode]);
+
+  // Fit the view to a pipeline that was just loaded. fitView does nothing (and returns false) until the
+  // canvas has measured every node, so this retries on each node update until it succeeds, then stops:
+  // later edits do not move the view.
+  useEffect(() => {
+    if (!fitOnLoadRef.current) return;
+    if (nodes.length === 0) {
+      fitOnLoadRef.current = false;
+    } else if (flowInstance?.fitView(FIT_VIEW_OPTIONS)) {
+      fitOnLoadRef.current = false;
+    }
+  }, [nodes, flowInstance]);
+
   const loadTemplate = (template: PipelineTemplate) => {
     
     setLoadedTemplate(template);
@@ -255,6 +281,7 @@ export const PipelineBuilder = () => {
     })));
     setSelectedEdges([]);
     setLoadedTemplate(template);
+    fitOnLoadRef.current = true;
   };
 
   const onConnect = useCallback(
@@ -704,6 +731,7 @@ export const PipelineBuilder = () => {
       };
     }));
     setEdges(restoreEdgePresentation(pipelineEdges));
+    fitOnLoadRef.current = true;
     setSelectedEdges([]);
     setCurrentPipeline(pipeline);
     setHasUnsavedChanges(false);
@@ -794,8 +822,9 @@ export const PipelineBuilder = () => {
     }
   };
 
-  const onReactFlowInitialized = useCallback((reactFlowInstance) => {
-    reactFlowInstance.fitView();
+  const onReactFlowInitialized = useCallback((reactFlowInstance: ReactFlowInstance) => {
+    setFlowInstance(reactFlowInstance);
+    reactFlowInstance.fitView(FIT_VIEW_OPTIONS);
   }, []);
 
   return (
