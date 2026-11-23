@@ -33,6 +33,12 @@ export interface EdgeConditionUpdate {
 /** YAML condition value that marks the default route of a conditional edge. */
 export const DEFAULT_ROUTE_CONDITION = "default";
 
+/**
+ * Edge type of the connections that carry a condition. It looks like the default connection and adds the
+ * full condition as its hover text. Ordinary connections keep the default type.
+ */
+export const CONDITIONAL_EDGE_TYPE = "conditional";
+
 const EDGE_LABEL_MAX_LENGTH = 32;
 const PLAIN_EDGE_STYLE = { stroke: "hsl(var(--secondary))", strokeWidth: 2 };
 // Conditional connections flow like the others; the colour and the condition label set them apart
@@ -94,10 +100,10 @@ function buildEdgeLabel(data: EdgeConditionData): string {
 
 /**
  * Return the edge carrying the given condition data and the presentation that matches it:
- * the conditional colour and a label (the condition, or `default`) when it has a condition,
- * the plain connection style otherwise. Empty data makes the edge an ordinary connection (no condition,
- * default flag or routing mode). Data with only a routing mode keeps the edge in its source's conditional
- * routing as an unconditional target.
+ * the conditional colour, a label (the condition, or `default`) and the conditional edge type when it has a
+ * condition, the plain connection style (and the default edge type) otherwise. Empty data makes the edge an
+ * ordinary connection (no condition, default flag or routing mode). Data with only a routing mode keeps the
+ * edge in its source's conditional routing as an unconditional target.
  */
 export function setEdgeConditionData(edge: Edge, data: EdgeConditionData): Edge {
   const clean: EdgeConditionData = {};
@@ -120,11 +126,14 @@ export function setEdgeConditionData(edge: Edge, data: EdgeConditionData): Edge 
   const base: Edge = Object.keys(nextData).length > 0 ? { ...rest, data: nextData } : rest;
 
   if (!hasEdgeCondition({ ...base, data: clean } as Edge)) {
-    return { ...base, animated: true, style: { ...PLAIN_EDGE_STYLE } };
+    const plain: Edge = { ...base, animated: true, style: { ...PLAIN_EDGE_STYLE } };
+    if (plain.type === CONDITIONAL_EDGE_TYPE) plain.type = "default";
+    return plain;
   }
 
   return {
     ...base,
+    type: CONDITIONAL_EDGE_TYPE,
     animated: true,
     style: { ...CONDITIONAL_EDGE_STYLE },
     label: buildEdgeLabel(clean),
@@ -143,8 +152,9 @@ export function setEdgeConditionData(edge: Edge, data: EdgeConditionData): Edge 
 }
 
 /**
- * Rebuild the presentation of the conditional connections of a saved canvas from their condition data, so
- * canvases saved with an earlier style look like new ones. Ordinary connections are returned unchanged.
+ * Rebuild the presentation of the conditional connections of a saved canvas from their condition data (the
+ * style, the label and the edge type), so canvases saved with an earlier style look like new ones.
+ * Ordinary connections are returned unchanged.
  */
 export function restoreEdgePresentation(edges: Edge[]): Edge[] {
   return edges.map((edge) =>
