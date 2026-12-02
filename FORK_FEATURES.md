@@ -141,6 +141,17 @@ edges:
 
 When the processing worker delivers a task again after a failure (for example while a new revision starts), the execution record kept the error and completion time of the failed attempt, so a retry that succeeded showed `completed` with an error. The record is now reset when the execution starts running again and has no error when it completes; a run that fails keeps its error. This is an upstream bug, fixed on its own branch (`fix/retry-error-field`) from the upstream base.
 
+## Upstream contribution
+
+Branch `contrib/event-driven-pipelines` on the public fork [mariofonteles/contentflow-servicebus-foundryagent-http-connectors](https://github.com/mariofonteles/contentflow-servicebus-foundryagent-http-connectors) offers most of these features to Azure/contentflow, without this repository's process files. These stay in this copy only:
+
+| Feature | Why it is not in the contribution |
+|---|---|
+| `cosmos_db_dedup` (5) | Two steps that each pipeline must place, plus a container to provision, cover what should be engine behavior. Proposed upstream instead as worker fixes (SPEC-20261202-mariofonteles-worker-task-reliability) and a pipeline-level `idempotency` setting (SPEC-20261202-mariofonteles-pipeline-idempotency); sample 47 there relies on Service Bus duplicate detection |
+| The `defang` filter (6) | Specific to security notifications; nothing in the shared features uses it |
+| Deployment workarounds (8): remote builds, the PowerShell hook, `.dockerignore`, configurable model deployments | Needed by one workstation and one sandbox region; the constraints file (a reproducible upstream build failure) is in the contribution |
+| Retried runs (12) | An upstream bug outside the contribution's scope: its own PR from `fix/retry-error-field` |
+
 ## Engineering conventions added
 
 - **Specifications:** each feature has a spec, plan, tasks, and acceptance evidence in `spec/work-items/<ID>/`; `spec/constitution.md` (1.1.0) holds the project principles.
@@ -161,7 +172,8 @@ When the processing worker delivers a task again after a failure (for example wh
 | First match follows the order of the targets in the YAML | The designer cannot reorder a source's connections | Reorder the targets in the YAML view |
 | Conditions on join edges and `wait_strategy: first` are not supported | A join always waits for every incoming branch | Route before the branches, not at the join |
 | The processing worker does not retry a run that ends `failed`, and the source message is already settled | A failed run is lost silently | Alert on failed executions; or let a failing step continue and publish an "unavailable" result so consumers always get a message (sample 47 README explains the trade-off) |
-| The worker's queue visibility timeout is 300 s and is not extended | A run longer than 300 s is dispatched again | Keep runs well under 300 s; `cosmos_db_dedup` protects side effects |
+| The worker's queue visibility timeout is 300 s and is not extended, and the tasks of one poll (up to `QUEUE_MAX_MESSAGES`, 32) run one after another | A run that ends more than 300 s after the poll is dispatched again | Run workers with `QUEUE_MAX_MESSAGES=1` and keep runs well under 300 s; `cosmos_db_dedup` protects side effects (fix: SPEC-20261202-mariofonteles-worker-task-reliability) |
+| `retry_count` is never incremented | A task whose run raises is redelivered without limit | Watch for repeated failed executions (fix: SPEC-20261202-mariofonteles-worker-task-reliability) |
 | `http_request` calls one fixed address per step | No per-item paths or callback addresses from messages; query text needs a template helper step | Build filters and KQL in `template_renderer`; use a relay Logic App for per-message addresses |
 | `contentflow-lib/uv.lock` lags the new dependency floors | `uv sync` may resolve older versions | Refresh the lock from a network that reaches the PyPI file host; refresh the constraints file with it |
 | Basic mode needs public network access on Cosmos DB and Storage | Where Azure Policy forces it off, the API and worker cannot reach their data | Use the AI Landing Zone (private) mode or a policy exemption |
