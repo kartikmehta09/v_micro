@@ -14,7 +14,7 @@ Start here, then follow the links to each feature's README, sample, and specific
 | 4 | HTTP request step | Call Azure REST APIs (Microsoft Graph, Log Analytics, ARM) or Entra-protected Logic Apps with the ContentFlow managed identity, with retries and 202-and-poll; `http_output` lists the same step under Output as a delivery step that fails the run on error | `http_request`, `http_output` | Executor docstring; [Sample 47](contentflow-lib/samples/47-event-triage/README.md) |
 | 5 | Cosmos DB dedup step | Run an external side effect once per business key (claim with a lease, then complete) | `cosmos_db_dedup`, Cosmos NoSQL connector write support | Executor docstring; Sample 47 |
 | 6 | Template renderer | Build query text, request bodies, and notifications from item fields in a sandboxed Jinja2 template, with HTML escaping and a defang filter | `template_renderer`, `utils/defang.py` | Executor docstring; Sample 47 |
-| 7 | Designer fixes | The Pipeline Builder opens pipelines saved without a canvas (for example created by a script) in a layered layout and fitted to the canvas; the dedup step shows as a normal step, not a loop | `contentflow-web/src/components/PipelineBuilder.tsx`, `pipelineYamlConverter.ts`, `executor_catalog.yaml` | `spec/work-items/SPEC-20261117-mariofonteles-designer-yaml-load/` |
+| 7 | Designer fixes | The Pipeline Builder opens pipelines saved without a canvas (for example created by a script) in a layered layout and fitted to the canvas; the dedup step shows as a normal step, not a loop; the new executors have icons of their own | `contentflow-web/src/components/PipelineBuilder.tsx`, `pipelineYamlConverter.ts`, `contentflow-web/src/components/icons/executorIcons.ts`, `executor_catalog.yaml` | `spec/work-items/SPEC-20261117-mariofonteles-designer-yaml-load/`, `spec/work-items/SPEC-20261202-mariofonteles-executor-icons/` |
 | 8 | Deploy from a clean clone | Images build without manual dependency fixes; `azd deploy` works on Windows, Linux, and macOS; model deployments are configurable | `contentflow-lib/constraints-agent-framework.txt`, Dockerfiles, `.dockerignore`, `azure.yaml`, `infra/scripts/post-deploy-api.ps1`, `infra/bicep/modules/ai-foundry.bicep` | [infra README](infra/README.md) |
 | 9 | Fan-in fixes | `fan_in_aggregator` accepts a single item, a flat list, and branches that send different shapes | `executors/fan_in_aggregator.py` | — |
 | 10 | Event-triage sample and helper scripts | A composed reference pipeline (classifier agent, conditional evidence branches, assessment agent, deterministic guard, Service Bus output) and scripts to publish a pipeline and send a test message without the web UI | `contentflow-lib/samples/47-event-triage/`, `infra/scripts/publish_pipeline.py`, `infra/scripts/send_service_bus_message.py` | [Sample 47](contentflow-lib/samples/47-event-triage/README.md) |
@@ -66,6 +66,17 @@ All new executors are registered in `contentflow-lib/executor_catalog.yaml`, so 
 
 - Pipelines created through the API with YAML only (no saved canvas) open in the Pipeline Builder: the canvas is built from `edges` or `execution_sequence`. Steps without a saved position get a deterministic layered layout (a row per depth from the start; parallel and conditional branches side by side, with room for condition labels); `execution_sequence` pipelines stay a single column. A pipeline opened from the list, a link or a template is fitted to the canvas once it loads (never enlarged above 100%), and the canvas zooms out far enough to fit large pipelines.
 - `cosmos_db_dedup` is catalogued as a utility step; only loop executors use the `control_flow` category (enforced by a test). Its catalog `version` is 1.1, because the API copies a catalog entry into Cosmos DB only when the version changes: bump the version whenever an entry changes, or existing deployments keep the old definition.
+- **Executor icons.** The new executors no longer borrow upstream icons (`download`, `cloud-upload`, `brain`, `globe`). `contentflow-web/src/components/icons/executorIcons.ts` draws five icons on Lucide's grid and creates them with `lucide-react`, so they render like the library icons; catalog entries name them like any other icon (`ui_metadata.icon`):
+
+  | Icon name | Executor | Glyph |
+  |---|---|---|
+  | `service-bus-input` | `azure_service_bus_input` | Two queued messages, arrow down (receive) |
+  | `service-bus-output` | `azure_service_bus_output` | Two queued messages, arrow up (send) |
+  | `foundry-agent` | `foundry_agent` | Agent head with a spark antenna |
+  | `http-request` | `http_request` | Globe with request and response arrows |
+  | `http-output` | `http_output` | Globe, arrow up (deliver) |
+
+  `shield-check` (`cosmos_db_dedup`) was missing from the icon map, so the step showed a gear; it now shows its shield. The five entries moved to `version: "1.1"` so that existing deployments refresh them.
 
 ## 8. Deploy from a clean clone
 
