@@ -4,7 +4,7 @@
 |---|---|
 | Work item | SPEC-20261202-mariofonteles-pipeline-idempotency |
 | Type | Feature (pipeline engine, worker, infrastructure) |
-| Status | Draft (review not started); proposed 2026-12-02 as the upstream shape of business-key deduplication (DEC-20261202-mariofonteles-dedup-out-of-contribution) |
+| Status | Superseded (2026-12-04) by built-in idempotent intake on the public fork's `feature/service-bus-connector` (DEC-20261204-mariofonteles-feature-prs): inputs return a key (`InputExecutor.idempotency_key`; Service Bus: message ID or `idempotency_key_fields`), and the source worker claims it in `content_idempotency` before it queues the task. Kept for its problem statement; porting the design to this repository's `main` is OI-20261202-mariofonteles-pipeline-idempotency |
 | Branch | `feature/pipeline-idempotency` from the upstream base `df1d90a` (after SPEC-20261202-mariofonteles-worker-task-reliability); merged into `main` |
 | Owner | mariofonteles |
 

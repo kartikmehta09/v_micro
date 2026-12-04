@@ -143,11 +143,24 @@ When the processing worker delivers a task again after a failure (for example wh
 
 ## Upstream contribution
 
-Branch `contrib/event-driven-pipelines` on the public fork [mariofonteles/contentflow-servicebus-foundryagent-http-connectors](https://github.com/mariofonteles/contentflow-servicebus-foundryagent-http-connectors) offers most of these features to Azure/contentflow, without this repository's process files. These stay in this copy only:
+The public fork [mariofonteles/contentflow-servicebus-foundryagent-http-connectors](https://github.com/mariofonteles/contentflow-servicebus-foundryagent-http-connectors) offers most of these features to Azure/contentflow as one pull request per feature, without this repository's process files. Each branch starts from the upstream base `df1d90a`, and the first seven merge in any order:
+
+| Branch | Features of this copy |
+|---|---|
+| `fix/agent-framework-constraints` | The constraints file and Dockerfile flags (8) |
+| `docs/executor-error-rules` | The executor error rules in `CustomExecutor.md` |
+| `feature/conditional-edges` | Conditions on connections (11), fan-in fixes (9), designer fixes for YAML-only pipelines and conditions (7), `publish_pipeline.py` |
+| `feature/service-bus-connector` | Service Bus connector and content checks (1, 2), `send_service_bus_message.py`, its icons, and **built-in idempotent intake**: the worker claims each message's key (message ID, or `idempotency_key_fields`) in a `content_idempotency` Cosmos DB container and keeps a running task's queue message invisible, so each message is processed once per pipeline without dedup steps |
+| `feature/foundry-agent` | Foundry prompt agent step, `publish_foundry_agents.py`, sample 46, its icon (3) |
+| `feature/http-request` | HTTP request step and `http_output` entry, its icons (4) |
+| `feature/template-renderer` | Template renderer without `defang` (6) |
+| `feature/event-triage-sample` | Sample 47 (10), using `idempotency_key_fields` instead of dedup steps; stacked on the five feature branches it uses |
+
+These stay in this copy only:
 
 | Feature | Why it is not in the contribution |
 |---|---|
-| `cosmos_db_dedup` (5) | Two steps that each pipeline must place, plus a container to provision, cover what should be engine behavior. Proposed upstream instead as worker fixes (SPEC-20261202-mariofonteles-worker-task-reliability) and a pipeline-level `idempotency` setting (SPEC-20261202-mariofonteles-pipeline-idempotency); sample 47 there relies on Service Bus duplicate detection |
+| `cosmos_db_dedup` (5) | Two steps that each pipeline must place cover what should be engine behavior. Upstream gets built-in idempotent intake in the Service Bus PR instead; this copy and Agent Wally keep the step until that design is ported here |
 | The `defang` filter (6) | Specific to security notifications; nothing in the shared features uses it |
 | Deployment workarounds (8): remote builds, the PowerShell hook, `.dockerignore`, configurable model deployments | Needed by one workstation and one sandbox region; the constraints file (a reproducible upstream build failure) is in the contribution |
 | Retried runs (12) | An upstream bug outside the contribution's scope: its own PR from `fix/retry-error-field` |
@@ -172,8 +185,8 @@ Branch `contrib/event-driven-pipelines` on the public fork [mariofonteles/conten
 | First match follows the order of the targets in the YAML | The designer cannot reorder a source's connections | Reorder the targets in the YAML view |
 | Conditions on join edges and `wait_strategy: first` are not supported | A join always waits for every incoming branch | Route before the branches, not at the join |
 | The processing worker does not retry a run that ends `failed`, and the source message is already settled | A failed run is lost silently | Alert on failed executions; or let a failing step continue and publish an "unavailable" result so consumers always get a message (sample 47 README explains the trade-off) |
-| The worker's queue visibility timeout is 300 s and is not extended, and the tasks of one poll (up to `QUEUE_MAX_MESSAGES`, 32) run one after another | A run that ends more than 300 s after the poll is dispatched again | Run workers with `QUEUE_MAX_MESSAGES=1` and keep runs well under 300 s; `cosmos_db_dedup` protects side effects (fix: SPEC-20261202-mariofonteles-worker-task-reliability) |
-| `retry_count` is never incremented | A task whose run raises is redelivered without limit | Watch for repeated failed executions (fix: SPEC-20261202-mariofonteles-worker-task-reliability) |
+| The worker's queue visibility timeout is 300 s and is not extended, and the tasks of one poll (up to `QUEUE_MAX_MESSAGES`, 32) run one after another | A run that ends more than 300 s after the poll is dispatched again | Run workers with `QUEUE_MAX_MESSAGES=1` and keep runs well under 300 s; `cosmos_db_dedup` protects side effects (fixed on the public fork's `feature/service-bus-connector`: renewal while running and a completed-execution check; not yet ported here) |
+| `retry_count` is never incremented | A task whose run raises is redelivered without limit | Watch for repeated failed executions (fix: SPEC-20261202-mariofonteles-worker-task-reliability, retry part) |
 | `http_request` calls one fixed address per step | No per-item paths or callback addresses from messages; query text needs a template helper step | Build filters and KQL in `template_renderer`; use a relay Logic App for per-message addresses |
 | `contentflow-lib/uv.lock` lags the new dependency floors | `uv sync` may resolve older versions | Refresh the lock from a network that reaches the PyPI file host; refresh the constraints file with it |
 | Basic mode needs public network access on Cosmos DB and Storage | Where Azure Policy forces it off, the API and worker cannot reach their data | Use the AI Landing Zone (private) mode or a policy exemption |

@@ -4,7 +4,7 @@
 |---|---|
 | Work item | SPEC-20261202-mariofonteles-worker-task-reliability |
 | Type | Fix (processing worker; upstream behavior) |
-| Status | Draft (review not started); proposed 2026-12-02 when `cosmos_db_dedup` was taken out of the upstream contribution (DEC-20261202-mariofonteles-dedup-out-of-contribution) |
+| Status | Draft (review not started); proposed 2026-12-02 when `cosmos_db_dedup` was taken out of the upstream contribution (DEC-20261202-mariofonteles-dedup-out-of-contribution). Update 2026-12-04: the duplicate-run part (renew the message before and while a task runs; skip a completed execution) is delivered with the Service Bus PR on the public fork (DEC-20261204-mariofonteles-feature-prs); the retry count remains |
 | Branch | `fix/worker-task-reliability` from the upstream base `df1d90a`, so that it can be offered upstream on its own; merged into `main` |
 | Owner | mariofonteles |
 
