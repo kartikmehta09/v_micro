@@ -5,6 +5,7 @@ Only synthetic values are used: ``example.com`` / ``example.net`` /
 198.51.100.0/24).
 """
 
+import asyncio
 import builtins
 import copy
 import logging
@@ -60,7 +61,7 @@ async def _run(executor: TemplateRendererExecutor, content: Content) -> Content:
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_renders_content_fields_and_content_id():
+async def test_ac01_renders_content_fields_and_content_id():
     executor = TemplateRendererExecutor(id="t", settings=_settings())
     original = {"title": "Suspicious sign-in", "severity": "high", "tags": ["a"]}
     content = _make_content(copy.deepcopy(original))
@@ -74,7 +75,7 @@ async def test_renders_content_fields_and_content_id():
 
 
 @pytest.mark.asyncio
-async def test_output_field_supports_dot_notation():
+async def test_ac01_output_field_supports_dot_notation():
     executor = TemplateRendererExecutor(
         id="t", settings=_settings(output_field="email.body")
     )
@@ -89,7 +90,7 @@ async def test_output_field_supports_dot_notation():
 
 
 @pytest.mark.asyncio
-async def test_dot_notation_creates_intermediate_objects():
+async def test_ac01_dot_notation_creates_intermediate_objects():
     executor = TemplateRendererExecutor(
         id="t", settings=_settings(output_field="email.body")
     )
@@ -101,7 +102,7 @@ async def test_dot_notation_creates_intermediate_objects():
 
 
 @pytest.mark.asyncio
-async def test_processes_a_list_of_items():
+async def test_ac01_processes_a_list_of_items():
     executor = TemplateRendererExecutor(id="t", settings=_settings())
     items = [
         _make_content({"title": "A"}, canonical_id="item-1"),
@@ -117,7 +118,7 @@ async def test_processes_a_list_of_items():
 
 
 @pytest.mark.asyncio
-async def test_html_escapes_markup_in_values():
+async def test_ac02_html_escapes_markup_in_values():
     executor = TemplateRendererExecutor(
         id="t",
         settings=_settings(template='<p>{{ a }}</p><a title="{{ b }}">{{ c }}</a>'),
@@ -138,7 +139,7 @@ async def test_html_escapes_markup_in_values():
 
 
 @pytest.mark.asyncio
-async def test_text_format_does_not_escape():
+async def test_ac03_text_format_does_not_escape():
     executor = TemplateRendererExecutor(
         id="t",
         settings=_settings(template="{{ a }}|{{ b }}|{{ c }}", output_format="text"),
@@ -157,7 +158,7 @@ async def test_text_format_does_not_escape():
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_render_failure_stops_pipeline_by_default():
+async def test_ac12_render_failure_stops_pipeline_by_default():
     executor = TemplateRendererExecutor(
         id="t", settings=_settings(template="Line one\n{{ missing }}")
     )
@@ -181,7 +182,7 @@ async def test_render_failure_stops_pipeline_by_default():
 
 
 @pytest.mark.asyncio
-async def test_lenient_undefined_renders_empty():
+async def test_ac13_lenient_undefined_renders_empty():
     executor = TemplateRendererExecutor(
         id="t", settings=_settings(template="[{{ missing }}]", strict_undefined=False)
     )
@@ -192,7 +193,7 @@ async def test_lenient_undefined_renders_empty():
 
 
 @pytest.mark.asyncio
-async def test_continue_on_error_sets_null_and_error_field():
+async def test_ac19_continue_on_error_sets_null_and_error_field():
     executor = TemplateRendererExecutor(
         id="t",
         settings=_settings(template="{{ missing }}", continue_on_error=True),
@@ -210,7 +211,7 @@ async def test_continue_on_error_sets_null_and_error_field():
 
 
 @pytest.mark.asyncio
-async def test_error_field_follows_a_dotted_output_field():
+async def test_ac19_error_field_follows_a_dotted_output_field():
     executor = TemplateRendererExecutor(
         id="t",
         settings=_settings(
@@ -225,7 +226,7 @@ async def test_error_field_follows_a_dotted_output_field():
 
 
 @pytest.mark.asyncio
-async def test_condition_not_met_passes_item_unchanged():
+async def test_ac20_condition_not_met_passes_item_unchanged():
     executor = TemplateRendererExecutor(
         id="t", settings=_settings(condition="data.severity == 'high'")
     )
@@ -242,7 +243,7 @@ async def test_condition_not_met_passes_item_unchanged():
 
 
 @pytest.mark.asyncio
-async def test_condition_met_renders_item():
+async def test_ac20_condition_met_renders_item():
     executor = TemplateRendererExecutor(
         id="t", settings=_settings(condition="data.severity == 'high'")
     )
@@ -259,7 +260,7 @@ async def test_condition_met_renders_item():
 # Initialization
 # ---------------------------------------------------------------------------
 
-def test_syntax_error_detected_at_init():
+def test_ac16_syntax_error_detected_at_init():
     with pytest.raises(ValueError) as exc_info:
         TemplateRendererExecutor(
             id="t", settings=_settings(template="<p>ok</p>\n{% if x %}no end")
@@ -284,12 +285,12 @@ def test_syntax_error_detected_at_init():
         ({"fail_pipeline_on_error": False, "continue_on_error": False}, "continue_on_error"),
     ],
 )
-def test_invalid_configuration_rejected(overrides, setting_name):
+def test_ac22_invalid_configuration_rejected(overrides, setting_name):
     with pytest.raises(ValueError, match=setting_name):
         TemplateRendererExecutor(id="t", settings=_settings(**overrides))
 
 
-def test_fail_pipeline_off_requires_continue_on_error():
+def test_ac22_fail_pipeline_off_requires_continue_on_error():
     executor = TemplateRendererExecutor(
         id="t",
         settings=_settings(fail_pipeline_on_error=False, continue_on_error=True),
@@ -299,7 +300,7 @@ def test_fail_pipeline_off_requires_continue_on_error():
 
 
 @pytest.mark.asyncio
-async def test_settings_from_environment_variables(monkeypatch, tmp_path):
+async def test_ac30_settings_from_environment_variables(monkeypatch, tmp_path):
     monkeypatch.setenv("TR_TEMPLATE", "{{ title }} / {{ content_id }}")
     monkeypatch.setenv("TR_OUTPUT_FIELD", "email.body")
     monkeypatch.setenv("TR_OUTPUT_FORMAT", "text")
@@ -327,12 +328,140 @@ async def test_settings_from_environment_variables(monkeypatch, tmp_path):
     assert result.data["rendered"] == "<h1>T</h1>"
 
 
+@pytest.mark.asyncio
+async def test_ac11_defang_values_applies_to_every_expression():
+    template = (
+        '<a href="https://portal.example.com">portal</a>'
+        "|{{ ip }}|{{ link }}|{{ note }}|{{ marked | safe }}|{{ count }}|{{ ratio }}"
+    )
+    executor = TemplateRendererExecutor(
+        id="t", settings=_settings(template=template, defang_values=True)
+    )
+    content = _make_content(
+        {
+            "ip": "198.51.100.7",
+            "link": "http://bad.example.net/x",
+            "note": "<b>evil.example.org</b>",
+            "marked": "<i>safe.example.com</i>",
+            "count": 7,
+            "ratio": 3.14,
+        }
+    )
+
+    result = await _run(executor, content)
+    out = result.data["rendered"]
+
+    assert "198[.]51[.]100[.]7" in out
+    assert "hxxp[://]bad[.]example[.]net/x" in out
+    assert "&lt;b&gt;evil[.]example[.]org&lt;/b&gt;" in out  # defanged and escaped
+    assert '<a href="https://portal.example.com">portal</a>' in out  # literal text unchanged
+    assert "<i>safe[.]example[.]com</i>" in out  # |safe is not escaped but still defanged
+    assert out.endswith("|7|3.14")  # non-text values are converted; numbers unchanged
+
+
+@pytest.mark.asyncio
+async def test_ac11_defang_filter_is_available_without_defang_values():
+    executor = TemplateRendererExecutor(
+        id="t",
+        settings=_settings(template="{{ a | defang }}|{{ b }}", defang_values=False),
+    )
+    content = _make_content({"a": "http://bad.example.net/x", "b": "http://bad.example.net/x"})
+
+    result = await _run(executor, content)
+
+    assert result.data["rendered"] == (
+        "hxxp[://]bad[.]example[.]net/x|http://bad.example.net/x"
+    )
+
+
+@pytest.mark.asyncio
+async def test_ac11_defang_values_with_filter_is_idempotent():
+    executor = TemplateRendererExecutor(
+        id="t", settings=_settings(template="{{ a | defang }}|{{ b | defang }}", defang_values=True)
+    )
+
+    result = await _run(
+        executor,
+        _make_content(
+            {
+                "a": "http://bad.example.net/x",
+                "b": "https://login.example.org/redirect?url=https://evil.example.net/x",
+            }
+        ),
+    )
+
+    # The filter and defang_values both run: two passes give the one-pass text.
+    assert result.data["rendered"] == (
+        "hxxp[://]bad[.]example[.]net/x"
+        "|hxxps[://]login[.]example[.]org/redirect?url=hxxps[://]evil[.]example[.]net/x"
+    )
+
+
+async def _render_while_ticking(executor, content):
+    """Render ``content`` while a ticker coroutine measures event-loop gaps."""
+    gaps = []
+    stop = asyncio.Event()
+
+    async def ticker():
+        last = time.perf_counter()
+        while not stop.is_set():
+            await asyncio.sleep(0.005)
+            now = time.perf_counter()
+            gaps.append(now - last)
+            last = now
+
+    task = asyncio.create_task(ticker())
+    started = time.perf_counter()
+    result = await _run(executor, content)
+    elapsed = time.perf_counter() - started
+    stop.set()
+    await task
+    return result, gaps, elapsed
+
+
+@pytest.mark.asyncio
+async def test_event_loop_keeps_responding_while_rendering_a_large_value():
+    # Mostly plain prose: the regular expression then scans long stretches
+    # without calling back into Python, which is what holds the GIL.
+    prose = "The user signed in and the session ended without an incident. "
+    big = prose * 50_000 + "Contact a.example.com or 192.0.2.1 at https://x.example.net/p."  # about 3 MB
+    executor = TemplateRendererExecutor(
+        id="t",
+        settings=_settings(template="{{ big }}", defang_values=True, output_format="text"),
+    )
+
+    result, gaps, elapsed = await _render_while_ticking(executor, _make_content({"big": big}))
+
+    assert result.data["rendered"].endswith(
+        "Contact a[.]example[.]com or 192[.]0[.]2[.]1 at hxxps[://]x[.]example[.]net/p."
+    )
+    assert len(gaps) >= 5, f"the loop ran only {len(gaps)} times in {elapsed:.2f}s"
+    assert max(gaps) < 0.25, f"the loop was blocked for {max(gaps):.2f}s (render took {elapsed:.2f}s)"
+
+
+@pytest.mark.asyncio
+async def test_event_loop_keeps_responding_with_no_whitespace_in_a_large_value():
+    # A comma-separated value of about 3 MB without any whitespace: the chunks
+    # are cut at the commas.
+    big = "plainword," * 300_000 + "a.example.com,192.0.2.1"
+    executor = TemplateRendererExecutor(
+        id="t",
+        settings=_settings(template="{{ big }}", defang_values=True, output_format="text"),
+    )
+
+    result, gaps, elapsed = await _render_while_ticking(executor, _make_content({"big": big}))
+
+    assert result.data["rendered"].endswith("plainword,a[.]example[.]com,192[.]0[.]2[.]1")
+    assert len(gaps) >= 5, f"the loop ran only {len(gaps)} times in {elapsed:.2f}s"
+    assert max(gaps) < 0.25, f"the loop was blocked for {max(gaps):.2f}s (render took {elapsed:.2f}s)"
+
+
 # ---------------------------------------------------------------------------
 # Scenario 3 - containment of template and data misuse
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_sandbox_blocks_unsafe_attribute_strict():
+async def test_ac14_sandbox_blocks_unsafe_attribute_strict():
     for template in ("{{ title.__class__.__mro__ }}", "{{ title.__class__ }}"):
         executor = TemplateRendererExecutor(id="t", settings=_settings(template=template))
         content = _make_content({"title": "T"})
@@ -345,7 +474,7 @@ async def test_sandbox_blocks_unsafe_attribute_strict():
 
 
 @pytest.mark.asyncio
-async def test_sandbox_blocks_unsafe_attribute_lenient():
+async def test_ac14_sandbox_blocks_unsafe_attribute_lenient():
     executor = TemplateRendererExecutor(
         id="t", settings=_settings(template="{{ title.__class__ }}", strict_undefined=False)
     )
@@ -359,7 +488,7 @@ async def test_sandbox_blocks_unsafe_attribute_lenient():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("strict_undefined", [True, False])
-async def test_template_cannot_modify_content(strict_undefined):
+async def test_ac15_template_cannot_modify_content(strict_undefined):
     executor = TemplateRendererExecutor(
         id="t",
         settings=_settings(
@@ -380,7 +509,7 @@ async def test_template_cannot_modify_content(strict_undefined):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("continue_on_error", [False, True])
-async def test_logs_and_errors_exclude_values(caplog, continue_on_error):
+async def test_ac25_logs_and_errors_exclude_values(caplog, continue_on_error):
     caplog.set_level(logging.DEBUG)
     executor = TemplateRendererExecutor(
         id="t",
@@ -417,7 +546,7 @@ async def test_logs_and_errors_exclude_values(caplog, continue_on_error):
 
 
 @pytest.mark.asyncio
-async def test_error_field_write_failure_is_sanitized(caplog):
+async def test_ac26_error_field_write_failure_is_sanitized(caplog):
     caplog.set_level(logging.DEBUG)
     executor = TemplateRendererExecutor(
         id="t",
@@ -516,7 +645,7 @@ def test_render_timeout_is_slightly_shorter_than_timeout_secs():
         assert executor._render_timeout() < timeout_secs
 
 
-def test_extensions_disabled():
+def test_ac28_extensions_disabled():
     with pytest.raises(ValueError, match="unknown tag"):
         TemplateRendererExecutor(
             id="t", settings=_settings(template="{% do items.append(1) %}")
@@ -524,7 +653,7 @@ def test_extensions_disabled():
 
 
 @pytest.mark.asyncio
-async def test_inline_template_cannot_include(tmp_path, monkeypatch):
+async def test_ac29_inline_template_cannot_include(tmp_path, monkeypatch):
     (tmp_path / "other.html").write_text("INCLUDED", encoding="utf-8")
     monkeypatch.chdir(tmp_path)
     executor = TemplateRendererExecutor(
@@ -560,7 +689,7 @@ def _make_template_folder(tmp_path):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("template_file", ["alerts/incident.html", "alerts/../alerts/incident.html"])
-async def test_renders_template_file_under_base_dir(tmp_path, template_file):
+async def test_ac17_renders_template_file_under_base_dir(tmp_path, template_file):
     base = _make_template_folder(tmp_path)
     executor = TemplateRendererExecutor(
         id="t",
@@ -584,7 +713,7 @@ async def test_renders_template_file_under_base_dir(tmp_path, template_file):
         "\\\\server\\share\\outside.html",
     ],
 )
-def test_template_file_traversal_rejected(tmp_path, monkeypatch, template_file):
+def test_ac18_template_file_traversal_rejected(tmp_path, monkeypatch, template_file):
     base = _make_template_folder(tmp_path)
     if template_file == "ABSOLUTE":
         template_file = str(tmp_path / "outside.html")
@@ -607,7 +736,7 @@ def test_template_file_traversal_rejected(tmp_path, monkeypatch, template_file):
 
 
 @pytest.mark.asyncio
-async def test_include_outside_template_folder_is_not_loaded(tmp_path):
+async def test_ac18_include_outside_template_folder_is_not_loaded(tmp_path):
     base = _make_template_folder(tmp_path)
     (base / "alerts" / "escape.html").write_text(
         "{% include '../outside.html' %}", encoding="utf-8"
@@ -651,7 +780,7 @@ def _make_folder_link_to_outside(tmp_path):
     return base
 
 
-def test_link_pointing_outside_the_folder_is_rejected(tmp_path):
+def test_ac18_link_pointing_outside_the_folder_is_rejected(tmp_path):
     base = _make_folder_link_to_outside(tmp_path)
 
     with pytest.raises(ValueError, match="inside the template folder"):
@@ -665,7 +794,7 @@ def test_link_pointing_outside_the_folder_is_rejected(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_include_through_a_link_outside_the_folder_is_not_loaded(tmp_path):
+async def test_ac18_include_through_a_link_outside_the_folder_is_not_loaded(tmp_path):
     base = _make_folder_link_to_outside(tmp_path)
     (base / "alerts" / "via_link.html").write_text(
         "{% include 'alerts/linked/secret.html' %}", encoding="utf-8"
@@ -685,7 +814,7 @@ async def test_include_through_a_link_outside_the_folder_is_not_loaded(tmp_path)
     assert "rendered" not in content.data
 
 
-def test_template_file_or_folder_not_found(tmp_path):
+def test_ac22_template_file_or_folder_not_found(tmp_path):
     base = _make_template_folder(tmp_path)
     with pytest.raises(ValueError, match="template_file"):
         TemplateRendererExecutor(
@@ -702,7 +831,7 @@ def test_template_file_or_folder_not_found(tmp_path):
         )
 
 
-def test_syntax_error_in_template_file_detected_at_init(tmp_path):
+def test_ac16_syntax_error_in_template_file_detected_at_init(tmp_path):
     base = _make_template_folder(tmp_path)
     (base / "broken.html").write_text("<p>ok</p>\n{% if x %}no end", encoding="utf-8")
 
@@ -728,6 +857,7 @@ EXPECTED_SETTINGS = {
     "output_field": ("string", "rendered"),
     "output_format": ("string", "html"),
     "strict_undefined": ("boolean", True),
+    "defang_values": ("boolean", False),
     "max_concurrent": ("integer", 5),
     "timeout_secs": ("integer", 300),
     "continue_on_error": ("boolean", False),
@@ -735,7 +865,7 @@ EXPECTED_SETTINGS = {
 
 
 @pytest.mark.asyncio
-async def test_catalog_entry_registered_and_complete():
+async def test_ac21_catalog_entry_registered_and_complete():
     registry = ExecutorRegistry.load_default_catalog()
     assert "template_renderer" in registry
 
@@ -751,7 +881,7 @@ async def test_catalog_entry_registered_and_complete():
         assert schema.title and schema.description, name
     assert config.settings_schema["output_format"].options == ["html", "text"]
 
-    # The safe and unsafe escaping contexts are stated.
+    # FR-013: the safe and unsafe escaping contexts are stated.
     text = config.description + " " + config.ui_metadata.description_long
     for fragment in ("quoted attribute", "javascript:", "data:", "href", "<script>", "<style>"):
         assert fragment in text, fragment

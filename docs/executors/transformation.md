@@ -330,18 +330,22 @@ a failed item gets `null` in the output field and the error kind in `<output_fie
 - `output_format: html` escapes values; escaping protects HTML text and quoted attributes, not `javascript:` or
   `data:` URLs, or `<script>` and `<style>` blocks;
 - rendered output and content values are never logged; errors give the error kind and the template line only;
-- `strict_undefined` (default `true`) fails on a missing field instead of rendering it empty.
+- `strict_undefined` (default `true`) fails on a missing field instead of rendering it empty;
+- the `defang` filter (`{{ value | defang }}`) rewrites URLs, domain names, IPv4 addresses and email addresses so
+  that indicators of compromise are readable but not clickable (`hxxp[://]bad[.]example[.]net`);
+  `defang_values: true` applies it to the output of every expression, before escaping.
 
 **Common settings** ([semantics](../07-executor-reference.md#common-settings)): `enabled` (`true`), `condition`, `fail_pipeline_on_error` (`true`), `debug_mode` (`false`), `max_concurrent` (`5`), `timeout_secs` (`300`), `continue_on_error` (`false`).
 
 | Setting | Type | Default | Required | Description |
 |---|---|---|---|---|
-| `template` | string | — | no | Inline Jinja2 template rendered against each content item. Content fields are available as variables, plus content_id (the canonical identifier of the item). Required unless Template File is set. With Strict Undefined on, test optional fields with 'is defined'. Supports ${ENV_VAR} syntax. |
+| `template` | string | — | no | Inline Jinja2 template rendered against each content item. Content fields are available as variables, plus content_id (the canonical identifier of the item). Required unless Template File is set. Use {{ value \| defang }} to defang indicators of compromise. With Strict Undefined on, test optional fields with 'is defined'. Supports ${ENV_VAR} syntax. |
 | `template_file` | string | — | no | Template file to render, relative to Template Folder (for example alerts/incident.html). Paths that resolve outside the folder are rejected, and files included or extended by the template must be inside the same folder. The file is read when the executor is created. Set either Template or Template File, not both. Supports ${ENV_VAR} syntax. |
 | `template_base_dir` | string | — | no | Folder that holds the template files (for example a folder mounted into the container). Required when Template File is set. Supports ${ENV_VAR} syntax. |
 | `output_field` | string | `"rendered"` | no | Field in content.data that receives the rendered text. Dot notation (for example email.body) creates intermediate objects. With Continue On Error, a failure message is written to <output_field>_error. Supports ${ENV_VAR} syntax. |
 | `output_format` | string | `"html"` | no | html escapes the output of every expression (default); text does not escape. Supports ${ENV_VAR} syntax. Options: `html`, `text`. |
 | `strict_undefined` | boolean | `true` | no | Fail the render when the template uses a field the content item does not have. When off, missing fields render as empty text. |
+| `defang_values` | boolean | `false` | no | Defang the output of every {{ }} expression (URLs, domains, IPv4 addresses, email addresses) before escaping. Template text outside expressions is not changed. The defang filter is available whether or not this is on. |
 
 **Example — a KQL query with escaped values**
 
@@ -361,6 +365,8 @@ a failed item gets `null` in the output field and the error kind in `<output_fie
 - Escape values yourself for the target language when rendering text (KQL, OData, shell): the sandbox protects the
   worker, not the query.
 - Rendering runs off the event loop, within the step's `timeout_secs`.
+- Defanging is for display (alerts, reports, notification bodies). Don't defang values that a later step must use as
+  real addresses, such as a query or a request body.
 
 ## GPT-RAG Search Index Document Generator (`gptrag_search_index_document_generator`)
 

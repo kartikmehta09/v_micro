@@ -5665,10 +5665,10 @@ executor_catalog:
   # Template Renderer Executor
   - id: template_renderer
     name: "Template Renderer"
-    description: "Render a text or HTML document (for example the body of a notification email) from content fields with a sandboxed Jinja2 template, and write it back into the content item. HTML output is escaped by default. Escaping makes values safe in HTML text and in quoted attribute values; it does not make values safe as javascript: or data: URLs in href or src attributes, nor inside <script> or <style> blocks."
+    description: "Render a text or HTML document (for example the body of a notification email) from content fields with a sandboxed Jinja2 template, and write it back into the content item. HTML output is escaped by default and an optional defang filter makes URLs, domains, IPv4 addresses and email addresses readable but not clickable. Escaping makes values safe in HTML text and in quoted attribute values; it does not make values safe as javascript: or data: URLs in href or src attributes, nor inside <script> or <style> blocks."
     module_path: contentflow.executors.template_renderer_executor
     class_name: TemplateRendererExecutor
-    tags: [transform, template, render, html, notification]
+    tags: [transform, template, render, html, notification, defang]
     category: "transform"
     version: "1.0"
 
@@ -5710,7 +5710,7 @@ executor_catalog:
       template:
         type: string
         title: "Template"
-        description: "Inline Jinja2 template rendered against each content item. Content fields are available as variables, plus content_id (the canonical identifier of the item). Required unless Template File is set. With Strict Undefined on, test optional fields with 'is defined'. Supports ${ENV_VAR} syntax."
+        description: "Inline Jinja2 template rendered against each content item. Content fields are available as variables, plus content_id (the canonical identifier of the item). Required unless Template File is set. Use {{ value | defang }} to defang indicators of compromise. With Strict Undefined on, test optional fields with 'is defined'. Supports ${ENV_VAR} syntax."
         required: false
         default: null
         ui_component: "textarea"
@@ -5756,6 +5756,14 @@ executor_catalog:
         description: "Fail the render when the template uses a field the content item does not have. When off, missing fields render as empty text."
         required: false
         default: true
+        ui_component: "checkbox"
+
+      defang_values:
+        type: boolean
+        title: "Defang All Values"
+        description: "Defang the output of every {{ }} expression (URLs, domains, IPv4 addresses, email addresses) before escaping. Template text outside expressions is not changed. The defang filter is available whether or not this is on."
+        required: false
+        default: false
         ui_component: "checkbox"
 
       # ---- Parallel executor settings ----
