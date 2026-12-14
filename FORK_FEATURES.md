@@ -1,195 +1,135 @@
-# Additional features created in this fork
+# Additional features in this copy
 
-This repository is a private copy of [Azure/contentflow](https://github.com/Azure/contentflow) (upstream `main` at `df1d90a`). It adds generic, customer-neutral capabilities for **event-driven pipelines that call Microsoft Foundry agents and Azure APIs**. Each feature is built on its own branch from the upstream base so that it can be offered upstream on its own; `main` integrates all of them.
+This repository is a private copy of [Azure/contentflow](https://github.com/Azure/contentflow), at upstream **v0.2.0** (`f98c1cf`) since 2026-12-14. It adds generic, customer-neutral capabilities for **event-driven pipelines that call Microsoft Foundry agents and Azure APIs**. Each feature is built on its own branch from v0.2.0 so that it can be offered upstream on its own; `main` integrates all of them.
 
-Start here, then follow the links to each feature's README, sample, and specification in `spec/work-items/`.
+Where v0.2.0 reworked something this copy had built earlier, the upstream version is used and ours was removed (see [Superseded by v0.2.0](#superseded-by-v020)). Start here, then follow the links to each feature's docs and sample.
 
 ## Summary
 
 | # | Feature | What it adds | Main files | Docs and samples |
 |---|---|---|---|---|
-| 1 | Azure Service Bus connector | Trigger pipelines from queue or topic messages; publish results to a queue or topic | `azure_service_bus_input`, `azure_service_bus_output`, `connectors/azure_service_bus_connector.py`, worker settlement hooks, `infra/bicep/modules/service-bus.bicep`, `infra/terraform/modules/service-bus/` | [Sample 45](contentflow-lib/samples/45-service-bus-connector/README.md), [infra README](infra/README.md#optional-azure-service-bus-connector) |
-| 2 | Service Bus content checks and duplicate detection | Dead-letter messages that break the input contract; drop producer retries at the queue | `azure_service_bus_input` (`required_fields`, `json_schema`), Bicep and Terraform options | [Sample 45](contentflow-lib/samples/45-service-bus-connector/README.md#content-checks-optional) |
-| 3 | Foundry prompt agent step and agents as code | Call a versioned Foundry prompt agent with delimited data and a validated JSON output; publish agent definitions from source control | `foundry_agent`, `connectors/foundry_project_connector.py`, `infra/scripts/publish_foundry_agents.py` | [Sample 46](contentflow-lib/samples/46-foundry-agent/README.md) |
-| 4 | HTTP request step | Call Azure REST APIs (Microsoft Graph, Log Analytics, ARM) or Entra-protected Logic Apps with the ContentFlow managed identity, with retries and 202-and-poll; `http_output` lists the same step under Output as a delivery step that fails the run on error | `http_request`, `http_output` | Executor docstring; [Sample 47](contentflow-lib/samples/47-event-triage/README.md) |
-| 5 | Cosmos DB dedup step | Run an external side effect once per business key (claim with a lease, then complete) | `cosmos_db_dedup`, Cosmos NoSQL connector write support | Executor docstring; Sample 47 |
-| 6 | Template renderer | Build query text, request bodies, and notifications from item fields in a sandboxed Jinja2 template, with HTML escaping and a defang filter | `template_renderer`, `utils/defang.py` | Executor docstring; Sample 47 |
-| 7 | Designer fixes | The Pipeline Builder opens pipelines saved without a canvas (for example created by a script) in a layered layout and fitted to the canvas; the dedup step shows as a normal step, not a loop; the new executors have icons of their own | `contentflow-web/src/components/PipelineBuilder.tsx`, `pipelineYamlConverter.ts`, `contentflow-web/src/components/icons/executorIcons.ts`, `executor_catalog.yaml` | `spec/work-items/SPEC-20261117-mariofonteles-designer-yaml-load/`, `spec/work-items/SPEC-20261202-mariofonteles-executor-icons/` |
-| 8 | Deploy from a clean clone | Images build without manual dependency fixes; `azd deploy` works on Windows, Linux, and macOS; model deployments are configurable | `contentflow-lib/constraints-agent-framework.txt`, Dockerfiles, `.dockerignore`, `azure.yaml`, `infra/scripts/post-deploy-api.ps1`, `infra/bicep/modules/ai-foundry.bicep` | [infra README](infra/README.md) |
-| 9 | Fan-in fixes | `fan_in_aggregator` accepts a single item, a flat list, and branches that send different shapes | `executors/fan_in_aggregator.py` | — |
-| 10 | Event-triage sample and helper scripts | A composed reference pipeline (classifier agent, conditional evidence branches, assessment agent, deterministic guard, Service Bus output) and scripts to publish a pipeline and send a test message without the web UI | `contentflow-lib/samples/47-event-triage/`, `infra/scripts/publish_pipeline.py`, `infra/scripts/send_service_bus_message.py` | [Sample 47](contentflow-lib/samples/47-event-triage/README.md) |
-| 11 | Conditions on connections | Route each item to the branches whose condition it meets, with the condition written once on the connection (first match or every match, plus a default); joins after conditional branches still fire; the designer shows and edits the conditions | `pipeline/_routing.py`, `pipeline/pipeline_factory.py`, `executors/base.py`, `contentflow-worker/app/worker/processing_worker.py`, `contentflow-web/src/components/EdgeConditionDialog.tsx`, `pipelineYamlConverter.ts` | [Sample 44](contentflow-lib/samples/44-conditional-routing/README.md), [guide](contentflow-lib/samples/PARALLEL_WORKFLOWS_GUIDE.md), Sample 47 |
-| 12 | Retried runs | A run that the worker retries after a failure no longer keeps the failed attempt's error and completion time, so a successful retry reads `completed` without an error | `contentflow-worker/app/worker/processing_worker.py` | — |
+| 1 | Azure Service Bus connector | Trigger vault pipelines from queue or topic messages, with content checks; publish results to a queue or topic; optional namespace and queues in Bicep and Terraform | `azure_service_bus_input`, `azure_service_bus_output`, `connectors/azure_service_bus_connector.py`, `infra/bicep/modules/service-bus.bicep`, `infra/terraform/modules/service-bus/` | [Input](docs/executors/input.md#azure-service-bus-input-azure_service_bus_input), [output](docs/executors/output.md#azure-service-bus-output-azure_service_bus_output), [deployment](docs/03-deployment-guide.md#service-bus-connector-optional), [sample 45](contentflow-lib/samples/45-service-bus-connector/README.md) |
+| 2 | Built-in idempotent intake | Each message (or business key) is processed once per pipeline, without pipeline steps | `InputExecutor.idempotency_key`, `contentflow-worker/app/idempotency.py`, source and processing workers, Cosmos DB container `content_idempotency` | [Worker and vaults](docs/10-worker-and-vaults.md#idempotent-intake-and-input-executor-hooks) |
+| 3 | Foundry prompt agent step and agents as code | Call a versioned Foundry prompt agent with delimited data and a validated JSON output; publish agent definitions from source control | `foundry_agent`, `connectors/foundry_project_connector.py`, `infra/scripts/publish_foundry_agents.py` | [AI analysis](docs/executors/ai-analysis.md), [sample 46](contentflow-lib/samples/46-foundry-agent/README.md) |
+| 4 | HTTP request step | Call Microsoft Graph, Log Analytics, ARM or Entra-protected Logic Apps with the ContentFlow managed identity; `http_output` is the same step as a delivery step that fails the run on error | `http_request`, `http_output` | [Transformation](docs/executors/transformation.md), [output](docs/executors/output.md) |
+| 5 | Template renderer | Build query text, request bodies and notifications from item fields in a sandboxed Jinja2 template, with HTML escaping; the `defang` filter is in this copy only | `template_renderer`, `utils/defang.py` | [Transformation](docs/executors/transformation.md#template-renderer-template_renderer) |
+| 6 | Executor icons | The new executors have icons of their own in the designer | `contentflow-web/src/components/icons/` | — |
+| 7 | Event-triage sample and test-message script | A composed reference pipeline and a script that sends a test message | `contentflow-lib/samples/47-event-triage/`, `infra/scripts/send_service_bus_message.py` | [Sample 47](contentflow-lib/samples/47-event-triage/README.md) |
 
-All new executors are registered in `contentflow-lib/executor_catalog.yaml`, so they appear in the API and the designer.
+All new executors are registered in `contentflow-lib/executor_catalog.yaml` (43 executors), so they appear in the API and the designer.
 
 ## 1. Azure Service Bus connector
 
-- **`azure_service_bus_input`** receives messages from a queue or a topic subscription in peek-lock mode and starts one pipeline execution per batch. Messages are **completed only after the processing task is queued**, abandoned when the hand-off fails, and dead-lettered when they cannot be mapped. A message can carry a blob reference (claim check) so the Azure Blob content retriever fetches large payloads; `allowed_blob_storage_account` limits which account producers can point to.
-- **`azure_service_bus_output`** sends one message per item as plain JSON or a CloudEvents envelope, with a deterministic message ID and optional `subject_template`, `correlation_id_field`, `session_id_template`, application properties, and time to live.
+- **`azure_service_bus_input`** receives from a queue or topic subscription in peek-lock mode and starts one vault execution per batch. Messages are **completed only after the processing task is queued**, abandoned when the hand-off fails, and dead-lettered (`InvalidMessage`) when they can't be mapped. A message can carry a blob reference (claim check) for large payloads; `allowed_blob_storage_account` limits which account producers can point to.
+- **Content checks:** `required_fields` and `json_schema` on the input step. A message that breaks the contract is dead-lettered with reason `ContentValidationFailed` and a description that names only the failing locations, never message content.
+- **`azure_service_bus_output`** sends one message per item as plain JSON or a CloudEvents envelope, with a deterministic message ID and optional subject, correlation, session, application properties and time to live.
 - **Worker hooks:** `InputExecutor.acknowledge_batch()` and `end_crawl()` let queue-based inputs settle messages only after the hand-off (no-op for the other inputs).
-- **Infrastructure (optional, off by default):** `azd env set ENABLE_SERVICE_BUS true` deploys a namespace with input and output queues and the Data Sender and Data Receiver roles for the ContentFlow identity. Standard SKU in basic mode; Premium with a private endpoint in AI Landing Zone mode (uses the landing zone's private DNS zone). A standalone Terraform module mirrors it. Settings: `SERVICE_BUS_SKU`, `SERVICE_BUS_INPUT_QUEUE`, `SERVICE_BUS_OUTPUT_QUEUE`, `SERVICE_BUS_DUPLICATE_DETECTION`, `SERVICE_BUS_DUPLICATE_DETECTION_WINDOW`, `EXISTING_SERVICE_BUS_PRIVATE_DNS_ZONE_ID`.
+- **Infrastructure (optional, off by default):** `azd env set ENABLE_SERVICE_BUS true` deploys a namespace with input and output queues, the Data Sender and Data Receiver roles for the ContentFlow identity, and the `SERVICE_BUS_*` app settings. Basic mode: Standard SKU, public endpoint. Private mode: Premium, public access disabled, a private endpoint, and `privatelink.servicebus.windows.net` among the private DNS zones (created, or reused with `existingPrivateDnsZonesResourceGroupId`). The same in Bicep and Terraform. Settings: `SERVICE_BUS_SKU`, `SERVICE_BUS_INPUT_QUEUE`, `SERVICE_BUS_OUTPUT_QUEUE`, `SERVICE_BUS_DUPLICATE_DETECTION` (on, 10-minute window), `SERVICE_BUS_DUPLICATE_DETECTION_WINDOW`.
 - Authentication: Microsoft Entra ID by default (managed identity); a connection string is optional.
 
-## 2. Service Bus content checks and duplicate detection
+## 2. Built-in idempotent intake
 
-- `required_fields` and `json_schema` on the input step check each message; a message that does not meet the contract is dead-lettered with reason `ContentValidationFailed` and a description that names only the failing locations, never message content.
-- The queues are created with duplicate detection on by default (10-minute window), so a producer retry with the same `MessageId` is discarded by Service Bus. The setting is fixed when a queue is created.
+- An input returns an idempotency key per item (`InputExecutor.idempotency_key`, `None` by default). The Service Bus input returns the message ID, or the values of `idempotency_key_fields` (paths in the JSON body, for example `id, last_modified`), which also catches the same event sent again with a new message ID.
+- Before it queues a task, the source worker claims each key in the Cosmos DB container `content_idempotency` (hashed document ID, a lease of `idempotency_lease_seconds`, ETag-safe release and takeover). A duplicate starts no execution, is settled with its batch, and the vault lists a completed execution that skipped it.
+- The processing worker completes the claims when the run completes (kept for `idempotency_retention_seconds`, 7 days by default) and releases them when it ends otherwise, so the event can be sent again. Inputs that return no key never touch the container.
+- **Existing deployments must provision** (`azd provision` or `azd up`) so the container exists.
 
 ## 3. Foundry prompt agent step and agents as code
 
-- **`foundry_agent`** calls a Foundry prompt agent by `agent_name` and pinned `agent_version`. Item fields listed in `input_fields` are passed as delimited data blocks (untrusted content never goes into instructions). The reply is parsed as JSON and validated against `output_schema`, with retries for transient errors and for invalid output (`max_output_retries`). The result goes to `output_field`; run metadata to `metadata_field`.
-- **`infra/scripts/publish_foundry_agents.py`** publishes agent definitions (YAML or JSON: name, model, instructions, strict output schema, optional service-side tools) as new agent versions, with an offline `--dry-run`. Pin the printed version in the pipeline.
-- Model references can be a deployment name or `<connection>/<deployment>` for a connected model, for example one exposed through an AI gateway (API Management).
+- **`foundry_agent`** calls a Foundry prompt agent by `agent_name` and pinned `agent_version`. Fields listed in `input_fields` go as delimited data blocks (untrusted content never goes into instructions). The reply is validated against `output_schema`, with retries for transient errors and invalid output. The result goes to `output_field`; run metadata to `metadata_field`.
+- **`infra/scripts/publish_foundry_agents.py`** publishes agent definitions (name, model, instructions, strict output schema, optional tools) as new agent versions, with an offline `--dry-run`. Pin the printed version in the pipeline.
+- Models: a deployment name (`gpt-6.1-sol`, the ContentFlow default) or `<connection>/<deployment>` for a connected model, for example one behind an AI gateway (API Management).
 
 ## 4. HTTP request step
 
 - **`http_request`** calls one fixed address per step for every item. The body comes from `body_mapping` (item fields) and `body_static`; query parameters from `query_mapping`.
-- Authentication: a Microsoft Entra token of the ContentFlow managed identity (`auth_type: managed_identity`, `token_scope`), or none.
-- Reliability: retries for connection errors, 429 and 5xx with backoff and `Retry-After`; follows 202 + `Location` long-running operations, with status addresses limited to the request host plus `allowed_hosts` (signed Logic Apps status URLs are polled without a token); per-item time budget.
-- Safety: the address and secret headers come from settings (whole `${ENV_VAR}` values), never from item content; errors are short fixed messages without addresses, tokens, or bodies.
+- Authentication: a Microsoft Entra token of the ContentFlow managed identity (`token_scope`), or none.
+- Reliability: retries for connection errors, 429 and 5xx with `Retry-After`; follows 202 + `Location` long-running operations, limited to the request host plus `allowed_hosts`; per-item time budget.
+- Safety: the address and secret headers come from settings (whole `${ENV_VAR}` values), never from item content; errors are short fixed messages.
 - The result record (`status`, `http_status`, `body`, `error`, `elapsed_ms`) goes to `output_field`, so later steps and agents see missing or failed evidence explicitly.
-- **`http_output`** is the same executor listed under Output in the designer, for the delivery step at the end of a pipeline (for example a Logic App that sends a notification or starts an action). Its defaults fail the run when the call fails (`fail_pipeline_on_error: true`, `continue_on_error: false`), so a lost delivery is never reported as success; a catalog test keeps both entries' settings identical apart from those defaults.
+- **`http_output`** is the same step under Output, with defaults that fail the run when the call fails.
 
-## 5. Cosmos DB dedup step
-
-- **`cosmos_db_dedup`** with `operation: claim` records a claim with a lease before a side effect; `operation: complete` turns it into a permanent completion marker after the side effect succeeds. Duplicates are dropped or marked (`on_duplicate`).
-- Lease rule: `lease_seconds` must exceed the time between claim and complete, and stay below the worker's 300-second queue visibility timeout together with the receive-to-claim delay.
-
-## 6. Template renderer
+## 5. Template renderer
 
 - **`template_renderer`** renders a sandboxed Jinja2 template from item fields into `output_field` (dotted paths allowed), as `text` or escaped `html`.
-- Use it to build Graph `$filter` values and KQL text (escape quotes and backslashes in the template), to merge evidence into one block, to apply deterministic rules after an agent (for example "never High confidence when evidence is missing"), and to render notifications.
-- The `defang` filter makes URLs, domains, IPv4 addresses, and email addresses readable but not clickable.
+- Use it to build Graph `$filter` values and KQL text (escape quotes and backslashes in the template), to merge evidence into one block, to apply deterministic rules after an agent, and to render notifications.
+- **This copy only:** the `defang` filter and `defang_values` make URLs, domains, IPv4 addresses and email addresses readable but not clickable (DEC-20261116-mariofonteles-defang in the Agent Wally repository).
 
-## 7. Designer fixes
+## 6. Executor icons
 
-- Pipelines created through the API with YAML only (no saved canvas) open in the Pipeline Builder: the canvas is built from `edges` or `execution_sequence`. Steps without a saved position get a deterministic layered layout (a row per depth from the start; parallel and conditional branches side by side, with room for condition labels); `execution_sequence` pipelines stay a single column. A pipeline opened from the list, a link or a template is fitted to the canvas once it loads (never enlarged above 100%), and the canvas zooms out far enough to fit large pipelines.
-- `cosmos_db_dedup` is catalogued as a utility step; only loop executors use the `control_flow` category (enforced by a test). Its catalog `version` is 1.1, because the API copies a catalog entry into Cosmos DB only when the version changes: bump the version whenever an entry changes, or existing deployments keep the old definition.
-- **Executor icons.** The new executors no longer borrow upstream icons (`download`, `cloud-upload`, `brain`, `globe`). `contentflow-web/src/components/icons/executorIcons.ts` draws five icons on Lucide's grid and creates them with `lucide-react`, so they render like the library icons; catalog entries name them like any other icon (`ui_metadata.icon`):
+The new executors don't borrow upstream icons. Each feature brings its own file in `contentflow-web/src/components/icons/`, drawn on Lucide's grid and created with `lucide-react`:
 
-  | Icon name | Executor | Glyph |
-  |---|---|---|
-  | `service-bus-input` | `azure_service_bus_input` | Two queued messages, arrow down (receive) |
-  | `service-bus-output` | `azure_service_bus_output` | Two queued messages, arrow up (send) |
-  | `foundry-agent` | `foundry_agent` | Agent head with a spark antenna |
-  | `http-request` | `http_request` | Globe with request and response arrows |
-  | `http-output` | `http_output` | Globe, arrow up (deliver) |
+| Icon name | Executor | Glyph |
+|---|---|---|
+| `service-bus-input` | `azure_service_bus_input` | Two queued messages, arrow down (receive) |
+| `service-bus-output` | `azure_service_bus_output` | Two queued messages, arrow up (send) |
+| `foundry-agent` | `foundry_agent` | Agent head with a spark antenna |
+| `http-request` | `http_request` | Globe with request and response arrows |
+| `http-output` | `http_output` | Globe, arrow up (deliver) |
 
-  `shield-check` (`cosmos_db_dedup`) was missing from the icon map, so the step showed a gear; it now shows its shield. The five entries moved to `version: "1.1"` so that existing deployments refresh them.
+## 7. Event-triage sample and test-message script
 
-## 8. Deploy from a clean clone
+[Sample 47](contentflow-lib/samples/47-event-triage/README.md) composes the features:
 
-- `contentflow-lib/constraints-agent-framework.txt` pins the `agent-framework` packages to the versions in `uv.lock`; both Dockerfiles install with it. Without it, pip cannot resolve `agent-framework==1.0.0` from a clean cache (an upstream issue).
-- `azure.yaml` builds all three images remotely in Azure Container Registry and runs the API post-deploy hook with PowerShell on Windows and `sh` elsewhere, so `azd up` works without Docker Desktop or Git Bash.
-- The root `.dockerignore` keeps virtual environments, caches, `node_modules`, and local `.env` files out of the build context at any depth, so remote builds upload only the sources (about 28 MB instead of about 0.9 GB with a local `.venv`) and work on Linux and macOS, where azd's packer cannot archive a virtual environment's symlinks.
-- The Foundry model deployments are a parameter, so a region without quota for the defaults (`gpt-4.1-mini`, `gpt-4.1`) can use other models: `azd env set AI_MODEL_DEPLOYMENTS '<JSON array>'` (azd 1.23.4 or later; unset or `[]` keeps the defaults). See the infra README for an example.
-- In AI Landing Zone mode the container registry has public access disabled; if a remote build cannot reach it, set `remoteBuild: false` and build from a machine with Docker and network access to the registry.
+1. `azure_service_bus_input` receives an event (content checks, dead-lettering, `idempotency_key_fields: [id, last_modified]`).
+2. A **classifier** `foundry_agent` returns the event category.
+3. One **conditional edge** from the classifier routes each event to every evidence branch whose condition it meets; a baseline branch without a condition always runs. Each branch builds its query with `template_renderer` and calls Graph or Log Analytics with `http_request`.
+4. `fan_in_aggregator` joins the branches; a template step builds one evidence block.
+5. An **assessment** `foundry_agent` returns a structured result; a template step applies a deterministic guard.
+6. `azure_service_bus_output` publishes the result (correlation ID = event ID; message ID = the input message ID).
 
-## 9. Fan-in fixes
+Publish it like any v0.2.0 pipeline: save as an Author, approve the revision with a different Approver identity, then create a vault. `infra/scripts/send_service_bus_message.py --queue <queue> --file event.json [--message-id ...] [--dry-run]` sends a test message with Microsoft Entra authentication (the identity needs Azure Service Bus Data Sender).
 
-`fan_in_aggregator` raised `NotImplementedError` when its input was a single item or a flat list (for example a join of two branches that each sent one item), and failed with `cannot handle message of type list` when one branch sent a single item and another a list. It now merges all of these by item ID. Lists of lists (a join of list-shaped branches, as in vault runs) behave as before. It also ignores the "not routed" batches sent by conditional connections (section 11).
+## Superseded by v0.2.0
 
-## 10. Event-triage sample and helper scripts
+Removed from this copy on 2026-12-14 (DEC-20261214-mariofonteles-v020-merge). The old code is on the `backup/v010-*` branches.
 
-[Sample 47](contentflow-lib/samples/47-event-triage/README.md) composes the features into a reference pattern:
-
-1. `azure_service_bus_input` receives an event (content checks, dead-lettering).
-2. `cosmos_db_dedup` claims the event.
-3. A **classifier** `foundry_agent` returns the event category from a fixed list (or unknown).
-4. Evidence branches run in parallel, selected by **conditions on the classifier's connections** (category and the entity the branch looks up, written once per branch); a baseline branch always runs. Each branch builds its query with `template_renderer` and calls Graph or Log Analytics with `http_request`.
-5. `fan_in_aggregator` joins the branches; a template step builds one evidence block.
-6. An **assessment** `foundry_agent` returns a structured result; a template step applies a deterministic guard.
-7. `azure_service_bus_output` publishes the result (correlation ID = event ID; message ID = the dedup key hash, so it always fits the 128-character limit) for downstream consumers, and `cosmos_db_dedup` completes the claim.
-
-Agents in the sample have no tools: evidence collection is deterministic and lives in the pipeline. Add an event type by adding one branch.
-
-Helper scripts (standard library plus the library's Azure SDKs):
-
-- `infra/scripts/publish_pipeline.py --file pipeline.yaml --api-url <API host> [--vault <name>] [--dry-run]` validates a pipeline YAML (a single `pipeline:` mapping) offline, creates or updates it by name through the ContentFlow API, and optionally creates a vault bound to it. The API host is the value azd prints as `API_ENDPOINT` (or `CONTENTFLOW_API_URL`); an optional bearer token for a gateway in front of the API comes from `CONTENTFLOW_API_TOKEN` and is never printed.
-- `infra/scripts/send_service_bus_message.py --namespace <namespace> --queue <queue> --file event.json [--message-id ...] [--correlation-id ...] [--session-id ...] [--count N] [--dry-run]` sends a test message with Microsoft Entra authentication (the identity needs Azure Service Bus Data Sender).
-
-The sample reads every address from environment variables (`${ENV_VAR}` as a whole value; for Log Analytics, `LOG_ANALYTICS_QUERY_URL` holds the full query address, because `http_request` rejects placeholders embedded in a longer URL).
-
-## 11. Conditions on connections
-
-Upstream documented conditions on edges but never built them. They now work:
-
-```yaml
-edges:
-  - from: classify
-    to:
-      - target: baseline              # no condition: every item
-      - target: identity_branch
-        condition: "data.category == 'identity' and data.user is_not_empty"
-      - target: endpoint_branch
-        condition: "data.category in ['endpoint', 'malware']"
-      - target: manual_review
-        condition: default            # items that matched no conditional target
-    type: conditional_parallel        # every match; `conditional` = first match in YAML order
-```
-
-- **Per item:** each item of a batch is evaluated on its own, with the same condition language as the step `condition` (`==`, `!=`, `>`, `in`, `contains`, `starts_with`, `regex_match`, `is_empty`, `is_not_empty`, `and` / `or`; fields `data.*`, `id.*`, `summary_data.*`). A missing field makes `==`, `in` and `is_not_empty` false; an ordering comparison (`>`, `<`) on a missing or non-numeric field fails the run with a sanitized error.
-- **Branches:** the condition is written once on the connection; every later step of the branch only sees the routed items. Branches start at the same time, as after a `parallel` edge. Step conditions still work and can be combined.
-- **Joins:** a branch that receives no items gets an empty "not routed" batch, which every step passes on without processing (no calls, no side effects; a `subpipeline` step passes it on without running its inner pipeline), so a `fan_in_aggregator` join after conditional branches still fires and merges only the routed items. An item with no match and no default does not continue.
-- **Validation at build time:** a missing `target`, an invalid condition or regular expression, two defaults, a first-match target without a condition, a duplicate target, conditions on a join edge, or a second conditional edge from the same step raise a clear error when the pipeline is built.
-- **How it is built:** the factory inserts an internal routing step after the source; it is not reported in execution events or results. A conditional connection can start at the input step: the processing worker, which removes the already-run input step, keeps it as a pass-through step in that case.
-- **Designer:** conditional connections are drawn in the primary colour, animated like the others, and labelled with their condition (or `default`); hovering a connection shows its full condition. Double-click a connection, or select it and press **Edit condition**, to set the condition, mark the default route, and choose First match or Every match for the source. Saving the dialog on an ordinary connection adds it to the source's routing; **Remove from conditional routing** makes it ordinary again. Ordinary connections from the same step stay separate edges. Saving writes the conditional edge to the YAML.
-- [Sample 44](contentflow-lib/samples/44-conditional-routing/README.md) runs offline and shows both modes, a default, and a join; [`PARALLEL_WORKFLOWS_GUIDE.md`](contentflow-lib/samples/PARALLEL_WORKFLOWS_GUIDE.md) documents the syntax.
-
-## 12. Retried runs
-
-When the processing worker delivers a task again after a failure (for example while a new revision starts), the execution record kept the error and completion time of the failed attempt, so a retry that succeeded showed `completed` with an error. The record is now reset when the execution starts running again and has no error when it completes; a run that fails keeps its error. This is an upstream bug, fixed on its own branch (`fix/retry-error-field`) from the upstream base.
+| What this copy had | What v0.2.0 provides | What to change in existing pipelines |
+|---|---|---|
+| Conditions on connections (`conditional` = first match, `conditional_parallel` = every match, `condition: default`, the designer's condition dialog) | Conditional edges: `to: [{target, condition}]`; each item goes to **every** matching target; `{target, default: true}` gets the items that match none; the designer shows conditions as dashed, labelled connections (edit them in the YAML view) | `type: conditional_parallel` becomes `type: conditional` (or omit the type). `condition: default` becomes `default: true`. A pipeline that relied on first match needs mutually exclusive conditions |
+| Not-routed batches and the fan-in fixes | Every conditional target receives a list (possibly empty), so joins fire; start pipelines with lists (the API and worker do) | None for vault and API runs |
+| Designer fixes for YAML-only pipelines | The designer builds the canvas from YAML | None |
+| Worker run-once, retry count and retried-run error fixes | Visibility heartbeat, terminal-status check, attempts from the dequeue count (`MAX_TASK_RETRIES`), `error` cleared on completion | None |
+| Deploy from a clean clone: constraints file, remote builds, PowerShell hook, `.dockerignore`, `AI_MODEL_DEPLOYMENTS` | agent-framework 1.26.0, `remoteBuild: true`, Python hooks for Windows and POSIX, one configurable model (`AI_MODEL_NAME`, default `gpt-6.1-sol`) | Use `AI_MODEL_NAME`, `AI_MODEL_VERSION`, `AI_MODEL_DEPLOYMENT_NAME` instead of `AI_MODEL_DEPLOYMENTS` |
+| Executor error rules in `CustomExecutor.md` | `fail_pipeline_on_error` defaults to `true` in the base executor; failure semantics in [docs/08](docs/08-custom-executors.md) | None |
+| `cosmos_db_dedup` step | Built-in idempotent intake (feature 2) | Remove the claim and complete steps; set `idempotency_key_fields` on the Service Bus input |
+| `infra/scripts/publish_pipeline.py` | The API flow with Entra tokens and approval ([docs/09](docs/09-api-reference.md#create--approve--execute--poll--fetch-the-result-curl)) or the designer's YAML view | Save, approve, then create the vault |
 
 ## Upstream contribution
 
-The public fork [mariofonteles/contentflow-servicebus-foundryagent-http-connectors](https://github.com/mariofonteles/contentflow-servicebus-foundryagent-http-connectors) offers most of these features to Azure/contentflow as one pull request per feature, without this repository's process files. Each branch starts from the upstream base `df1d90a`, and the first seven merge in any order:
+The public fork [mariofonteles/contentflow-servicebus-foundryagent-http-connectors](https://github.com/mariofonteles/contentflow-servicebus-foundryagent-http-connectors) offers the generic features to Azure/contentflow as one pull request per feature, without this repository's process files. Its `main` is v0.2.0 and each branch starts from it; the first four merge in any order:
 
 | Branch | Features of this copy |
 |---|---|
-| `fix/agent-framework-constraints` | The constraints file and Dockerfile flags (8) |
-| `docs/executor-error-rules` | The executor error rules in `CustomExecutor.md` |
-| `feature/conditional-edges` | Conditions on connections (11), fan-in fixes (9), designer fixes for YAML-only pipelines and conditions (7), `publish_pipeline.py` |
-| `feature/service-bus-connector` | Service Bus connector and content checks (1, 2), `send_service_bus_message.py`, its icons, and **built-in idempotent intake**: the worker claims each message's key (message ID, or `idempotency_key_fields`) in a `content_idempotency` Cosmos DB container and keeps a running task's queue message invisible, so each message is processed once per pipeline without dedup steps |
+| `feature/service-bus-connector` | Service Bus connector and infrastructure (1), built-in idempotent intake (2), `send_service_bus_message.py`, sample 45, its icons |
 | `feature/foundry-agent` | Foundry prompt agent step, `publish_foundry_agents.py`, sample 46, its icon (3) |
-| `feature/http-request` | HTTP request step and `http_output` entry, its icons (4) |
-| `feature/template-renderer` | Template renderer without `defang` (6) |
-| `feature/event-triage-sample` | Sample 47 (10), using `idempotency_key_fields` instead of dedup steps; stacked on the five feature branches it uses |
+| `feature/http-request` | HTTP request step and `http_output`, the catalog-defaults test, its icons (4) |
+| `feature/template-renderer` | Template renderer without `defang` (5) |
+| `feature/event-triage-sample` | Sample 47 and the executor counts (7); stacked on the four branches above |
 
-These stay in this copy only:
+Only the `defang` filter stays in this copy: it is specific to security notifications, and nothing in the shared features uses it.
 
-| Feature | Why it is not in the contribution |
-|---|---|
-| `cosmos_db_dedup` (5) | Two steps that each pipeline must place cover what should be engine behavior. Upstream gets built-in idempotent intake in the Service Bus PR instead; this copy and Agent Wally keep the step until that design is ported here |
-| The `defang` filter (6) | Specific to security notifications; nothing in the shared features uses it |
-| Deployment workarounds (8): remote builds, the PowerShell hook, `.dockerignore`, configurable model deployments | Needed by one workstation and one sandbox region; the constraints file (a reproducible upstream build failure) is in the contribution |
-| Retried runs (12) | An upstream bug outside the contribution's scope: its own PR from `fix/retry-error-field` |
+## Engineering conventions
 
-## Engineering conventions added
-
-- **Specifications:** each feature has a spec, plan, tasks, and acceptance evidence in `spec/work-items/<ID>/`; `spec/constitution.md` (1.1.0) holds the project principles.
-- **Executor error rules** (`contentflow-lib/CustomExecutor.md`): new executors default `fail_pipeline_on_error` to true, reject `fail_pipeline_on_error: false` with `continue_on_error: false`, and raise sanitized errors without the original exception attached.
-- **Project memory:** `.github/.memory.md` records decisions, open items, and milestones for the squad.
-- **Tests:** each feature has unit tests in `contentflow-lib/tests/` (run with the library environment and `PYTHONPATH=.`).
+- **Specifications:** each feature has a spec, plan, tasks and acceptance evidence in `spec/work-items/<ID>/`; `spec/constitution.md` holds the project principles.
+- **Project memory:** `.github/.memory.md` records decisions, open items and milestones for the squad.
+- **Tests:** each feature has unit tests in `contentflow-lib/tests/` and, for the worker, `contentflow-worker/tests/` (run with the library environment and `PYTHONPATH=.`).
 
 ## Getting started for the team
 
-1. Clone and deploy: `azd up` (basic mode). Set `ENABLE_SERVICE_BUS=true` to deploy the queues; set the model deployments if the defaults have no quota in your region (infra README).
-2. Run the library tests: from `contentflow-lib`, `uv run pytest tests -q` (or the local `.venv` with `PYTHONPATH=.`). Known upstream failure: `tests/test_csv_extractor.py::test_tsv_delimiter`.
-3. Try sample 47: publish the agents with `publish_foundry_agents.py`, publish the pipeline and a vault with `publish_pipeline.py`, send `sample-event.json` with `send_service_bus_message.py`, and open the pipeline in the designer.
+1. Deploy with `azd up`. Bicep is the default; to use Terraform, change the `infra` section of `azure.yaml` (see [the deployment guide](docs/03-deployment-guide.md)). Set `ENABLE_SERVICE_BUS=true` to deploy the queues.
+2. Run the tests: from `contentflow-lib`, `uv run pytest tests -q`; from `contentflow-worker`, the same with the library on `PYTHONPATH`.
+3. Try sample 47: publish the agents with `publish_foundry_agents.py`, save and approve the pipeline, create a vault, send `sample-event.json` with `send_service_bus_message.py`, and open the pipeline in the designer.
 
 ## Known limitations
 
 | Limitation | Effect | Workaround |
 |---|---|---|
-| First match follows the order of the targets in the YAML | The designer cannot reorder a source's connections | Reorder the targets in the YAML view |
-| Conditions on join edges and `wait_strategy: first` are not supported | A join always waits for every incoming branch | Route before the branches, not at the join |
-| The processing worker does not retry a run that ends `failed`, and the source message is already settled | A failed run is lost silently | Alert on failed executions; or let a failing step continue and publish an "unavailable" result so consumers always get a message (sample 47 README explains the trade-off) |
-| The worker's queue visibility timeout is 300 s and is not extended, and the tasks of one poll (up to `QUEUE_MAX_MESSAGES`, 32) run one after another | A run that ends more than 300 s after the poll is dispatched again | Run workers with `QUEUE_MAX_MESSAGES=1` and keep runs well under 300 s; `cosmos_db_dedup` protects side effects (fixed on the public fork's `feature/service-bus-connector`: renewal while running and a completed-execution check; not yet ported here) |
-| `retry_count` is never incremented | A task whose run raises is redelivered without limit | Watch for repeated failed executions (fix: SPEC-20261202-mariofonteles-worker-task-reliability, retry part) |
-| `http_request` calls one fixed address per step | No per-item paths or callback addresses from messages; query text needs a template helper step | Build filters and KQL in `template_renderer`; use a relay Logic App for per-message addresses |
-| `contentflow-lib/uv.lock` lags the new dependency floors | `uv sync` may resolve older versions | Refresh the lock from a network that reaches the PyPI file host; refresh the constraints file with it |
-| Basic mode needs public network access on Cosmos DB and Storage | Where Azure Policy forces it off, the API and worker cannot reach their data | Use the AI Landing Zone (private) mode or a policy exemption |
-| Foundry service-side tools that get an error fail the whole agent response (HTTP 400) | `foundry_agent` fails the item | Prefer deterministic evidence in the pipeline; point any tool at endpoints that answer 2xx with an error field |
+| A run that ends `failed` is not retried, and the source Service Bus message is already completed | No result message for that event | Alert on failed executions; or let a failing step continue and publish an "unavailable" result (sample 47 README) |
+| The designer can't edit conditions | Conditions are shown, not edited, on the canvas | Edit them in the builder's YAML view |
+| `http_request` calls one fixed address per step | No per-item paths; query text needs a template helper step | Build filters and KQL in `template_renderer`; use a relay Logic App for per-message addresses |
+| `contentflow-lib/uv.lock` lags the new dependencies | `uv sync` doesn't install `azure-servicebus` (the other new dependencies are already in the lock through other packages) | Run `uv lock` in `contentflow-lib` from a network that reaches the PyPI file host; the images install from `requirements.txt` |
+| The Service Bus infrastructure on v0.2.0 (both providers, private mode) has not been deployed live yet | Validated by `bicep build` and `terraform validate` only | Deploy to a test environment before the customer environment |
+| Foundry service-side tools that get an error fail the whole agent response (HTTP 400) | `foundry_agent` fails the item | Prefer deterministic evidence in the pipeline |
 
-Open items with full detail are in `.github/.memory.md`, section 4.
+Open items with full detail are in `.github/.memory.md`.
