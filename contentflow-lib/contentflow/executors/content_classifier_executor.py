@@ -7,6 +7,8 @@ from typing import Dict, Any, Optional, List
 from .azure_openai_agent_executor import AzureOpenAIAgentExecutor
 from ..models import Content
 
+from ..utils.settings_parsing import parse_list_setting, parse_json_setting
+
 logger = logging.getLogger("contentflow.executors.content_classifier_executor")
 
 
@@ -43,7 +45,7 @@ class ContentClassifierExecutor(AzureOpenAIAgentExecutor):
             id="classifier",
             settings={
                 "endpoint": "https://your-endpoint/",
-                "deployment_name": "gpt-4",
+                "deployment_name": "gpt-6.1-sol",
                 "categories": ["Technology", "Business", "Sports", "Entertainment"],
                 "multi_label": False,
                 "include_confidence": True,
@@ -70,7 +72,8 @@ class ContentClassifierExecutor(AzureOpenAIAgentExecutor):
     ):
         # Extract classifier-specific settings
         settings = settings or {}
-        categories = settings.get("categories", None)
+        # A YAML list, a JSON array or comma-separated text (from the web UI)
+        categories = parse_list_setting(settings.get("categories"))
         
         if not categories or not isinstance(categories, list) or len(categories) == 0:
             raise ValueError(f"{self.id}: ContentClassifierExecutor requires 'categories' setting with at least one category")

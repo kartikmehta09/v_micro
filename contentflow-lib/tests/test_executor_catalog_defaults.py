@@ -1,10 +1,10 @@
 """Regression tests for the defaults declared in executor_catalog.yaml.
 
 The API validates every catalog entry with its own catalog model, whose setting
-``default`` accepts only a scalar (str, int, float, bool) or None. An entry that
-declares a list or an object default is skipped as an invalid executor definition,
-so the executor disappears from the designer (its steps show as unknown). The
-executors themselves treat a null default the same as an empty list or object.
+``default`` accepts a scalar (str, int, float, bool), a list, or None, but not an
+object. An entry that declares an object default is skipped as an invalid executor
+definition, so the executor disappears from the designer (its steps show as unknown).
+The executors themselves treat a null default the same as an empty list or object.
 """
 
 from pathlib import Path
@@ -25,18 +25,18 @@ def _load_executors() -> list:
         return yaml.safe_load(catalog_file)["executor_catalog"]
 
 
-def test_catalog_setting_defaults_are_scalar_or_null():
-    """Every setting default is None or a str/int/float/bool, never a list or object."""
+def test_catalog_setting_defaults_are_accepted_by_the_api_catalog_model():
+    """Every setting default is None, a str/int/float/bool, or a list, never an object."""
     offenders = []
     for executor in _load_executors():
         for name, schema in (executor.get("settings_schema") or {}).items():
             if "default" not in schema:
                 continue
             default = schema["default"]
-            if default is not None and not isinstance(default, (str, int, float, bool)):
+            if default is not None and not isinstance(default, (str, int, float, bool, list)):
                 offenders.append(f"{executor.get('id')}.{name}: {type(default).__name__} default {default!r}")
     assert not offenders, (
-        "Catalog defaults must be scalar or null (the API skips the whole executor "
+        "Catalog defaults must be scalar, list or null (the API skips the whole executor "
         "entry otherwise): " + "; ".join(offenders)
     )
 

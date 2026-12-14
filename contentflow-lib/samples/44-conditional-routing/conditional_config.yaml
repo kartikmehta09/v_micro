@@ -1,118 +1,72 @@
-# Conditional Routing Configuration
+# Conditional routing by document type (conditional edges)
 #
-# Conditions on the connections between executors route each content item to the branch it
-# belongs to. This sample uses catalog executors only and runs offline.
-#
-#   first_match_routing  - type: conditional           each item goes to the FIRST matching target,
-#                                                      or to the default target
-#   every_match_routing  - type: conditional_parallel  each item goes to EVERY matching target
-#
-# Items are support tickets with data.category, data.priority and data.subject.
-# A branch step marks the tickets it handles: field_mapper copies data.subject to
-# data.handled_by.<step id>, so the result shows which branches each ticket went through.
+# A classifier labels each document; conditional edges send every item only to the branch whose
+# condition matches it, and the default branch receives the items that match no condition. Every
+# branch receives a (possibly empty) list, so the join completes and each item comes out once.
+# Needs Azure OpenAI: AZURE_OPENAI_ENDPOINT (and optionally AZURE_OPENAI_DEPLOYMENT_NAME) with
+# `az login`. A local, file-type based variant is samples/conditional_routing.yaml.
 
-pipelines:
-  - name: first_match_routing
-    executors:
-      - id: classify
-        type: pass_through
+pipeline:
+  name: conditional_routing
+  description: Classify documents and apply type-specific processing through conditional edges
+  executors:
+    - id: retrieve
+      type: content_retriever
 
-      - id: billing_queue
-        type: field_mapper
-        settings:
-          mappings: '{"subject": "handled_by.billing_queue"}'
+    - id: extract
+      type: pdf_extractor
 
-      - id: tech_urgent_queue
-        type: field_mapper
-        settings:
-          mappings: '{"subject": "handled_by.tech_urgent_queue"}'
+    - id: classify
+      type: content_classifier
+      settings:
+        input_field: pdf_output.text
+        output_field: classification
+        categories: [invoice, contract, report, other]
+        include_explanation: false
 
-      - id: tech_queue
-        type: field_mapper
-        settings:
-          mappings: '{"subject": "handled_by.tech_queue"}'
+    - id: invoice_fields
+      type: azure_openai_agent
+      settings:
+        input_field: pdf_output.text
+        output_field: invoice
+        parse_response_as_json: true
+        instructions: |
+          Extract invoice fields as JSON: {"vendor": str, "invoice_number": str, "invoice_date": str,
+          "currency": str, "total": number}. Use null for missing values.
 
-      - id: general_queue
-        type: field_mapper
-        settings:
-          mappings: '{"subject": "handled_by.general_queue"}'
+    - id: contract_review
+      type: azure_openai_agent
+      settings:
+        input_field: pdf_output.text
+        output_field: contract_review
+        parse_response_as_json: true
+        instructions: |
+          Return JSON {"parties": [str], "term": str, "termination": str,
+          "risks": [{"clause": str, "severity": "low|medium|high"}]}.
 
-      # Join: waits for a message from every branch, then merges what was routed
-      - id: collect
-        type: fan_in_aggregator
+    - id: summary_only
+      type: text_summarizer
+      settings:
+        input_field: pdf_output.text
+        output_field: summary
+        summary_length: brief
 
-    edges:
-      # Conditions are evaluated per item, in the order written; the first true one wins.
-      # A technical ticket with high priority also meets the tech_queue condition,
-      # but it is sent to tech_urgent_queue only.
-      - from: classify
-        to:
-          - target: billing_queue
-            condition: "data.category == 'billing'"
-          - target: tech_urgent_queue
-            condition: "data.category == 'technical' and data.priority == 'high'"
-          - target: tech_queue
-            condition: "data.category == 'technical'"
-          - target: general_queue
-            condition: default
-        type: conditional
+    - id: merge
+      type: fan_in_aggregator
 
-      - from: [billing_queue, tech_urgent_queue, tech_queue, general_queue]
-        to: collect
-        type: join
-
-  - name: every_match_routing
-    executors:
-      - id: classify
-        type: pass_through
-
-      - id: audit_log
-        type: field_mapper
-        settings:
-          mappings: '{"subject": "handled_by.audit_log"}'
-
-      - id: escalate
-        type: field_mapper
-        settings:
-          mappings: '{"subject": "handled_by.escalate"}'
-
-      # A branch can have several steps: both only see the items routed to it
-      - id: notify_billing
-        type: field_mapper
-        settings:
-          mappings: '{"subject": "handled_by.notify_billing"}'
-
-      - id: billing_review
-        type: field_mapper
-        settings:
-          mappings: '{"subject": "handled_by.billing_review"}'
-
-      - id: triage
-        type: field_mapper
-        settings:
-          mappings: '{"subject": "handled_by.triage"}'
-
-      - id: collect
-        type: fan_in_aggregator
-
-    edges:
-      # Every item goes to every target whose condition it meets. A target without a condition
-      # (audit_log) gets every item; the default target (triage) gets the items that met no
-      # condition.
-      - from: classify
-        to:
-          - target: audit_log
-          - target: escalate
-            condition: "data.priority == 'high'"
-          - target: notify_billing
-            condition: "data.category == 'billing'"
-          - target: triage
-            condition: default
-        type: conditional_parallel
-
-      - from: notify_billing
-        to: billing_review
-
-      - from: [audit_log, escalate, billing_review, triage]
-        to: collect
-        type: join
+  edges:
+    - from: retrieve
+      to: extract
+    - from: extract
+      to: classify
+    - from: classify
+      to:
+        - target: invoice_fields
+          condition: "data.classification.category == 'invoice' and data.classification.confidence >= 0.6"
+        - target: contract_review
+          condition: "data.classification.category == 'contract'"
+        - target: summary_only
+          default: true
+    - from: [invoice_fields, contract_review, summary_only]
+      to: merge
+      type: join

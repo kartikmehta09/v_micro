@@ -1,792 +1,533 @@
-import { Node, Edge, MarkerType } from "reactflow";
-import yaml from "js-yaml";
+import { MarkerType, type Edge } from "@xyflow/react";
+import { dump, load } from "js-yaml";
 import type { ExecutorWithUI } from "./executorUiMapper";
-import { pipeline } from "stream";
+import type { ExecutorNodeConfig, PipelineNode, PipelineNodeData } from "@/types/components";
 
-/** A target of a conditional edge: the executor id and, optionally, its routing condition. */
-export interface ConditionalEdgeTarget {
+type YamlObject = Record<string, unknown>;
+
+/** A conditional edge target (`to: [{target, condition}]`). */
+export interface ConditionalTarget {
   target: string;
   condition?: string;
+  [key: string]: unknown;
 }
 
-/**
- * How a source routes items over its conditional connections:
- * "first" = first match (YAML `conditional`), "all" = every match (YAML `conditional_parallel`).
- */
-export type EdgeRoutingMode = "first" | "all";
-
-/** Condition data carried by a canvas edge (`edge.data`). */
-export interface EdgeConditionData {
+export interface PipelineYamlEdge {
+  from: string | string[];
+  to: string | string[] | ConditionalTarget[];
+  type?: string;
+  wait_strategy?: string;
   condition?: string;
-  isDefault?: boolean;
-  routingMode?: EdgeRoutingMode;
+  description?: string;
+  [key: string]: unknown;
 }
 
-export interface EdgeConditionUpdate {
-  condition?: string;
-  isDefault?: boolean;
-  routingMode: EdgeRoutingMode;
-  /** Make the connection an ordinary one again (its condition, default flag and mode are dropped). */
-  removeFromRouting?: boolean;
+export interface PipelineYamlExecutor {
+  id: string;
+  name?: string;
+  type: string;
+  position?: { x: number; y: number };
+  description?: string;
+  settings?: Record<string, unknown>;
+  [key: string]: unknown;
 }
-
-/** YAML condition value that marks the default route of a conditional edge. */
-export const DEFAULT_ROUTE_CONDITION = "default";
-
-/**
- * Edge type of the connections that carry a condition. It looks like the default connection and adds the
- * full condition as its hover text. Ordinary connections keep the default type.
- */
-export const CONDITIONAL_EDGE_TYPE = "conditional";
-
-const EDGE_LABEL_MAX_LENGTH = 32;
-const PLAIN_EDGE_STYLE = { stroke: "hsl(var(--secondary))", strokeWidth: 2 };
-// Conditional connections flow like the others; the colour and the condition label set them apart
-const CONDITIONAL_EDGE_STYLE = { stroke: "hsl(var(--primary))", strokeWidth: 2 };
 
 export interface PipelineYamlFormat {
   pipeline: {
     name?: string;
     description?: string;
-    executors: Array<{
-      id: string;
-      name: string;
-      type: string;
-      position: { x: number; y: number };
-      description?: string;
-      settings?: Record<string, any>;
-    }>;
-    edges: Array<{
-      from: string | string[];
-      to: string | Array<string | ConditionalEdgeTarget>;
-      type?: "sequential" | "parallel" | "join" | "conditional" | "conditional_parallel";
-      wait_strategy?: "all" | "any";
-      description?: string;
-    }>;
+    executors: PipelineYamlExecutor[];
+    edges?: PipelineYamlEdge[];
     execution_sequence?: string[];
+    [key: string]: unknown;
   };
 }
 
-type YamlEdge = PipelineYamlFormat["pipeline"]["edges"][number];
+/** Where the canvas pipeline lives inside the YAML document. */
+type DefinitionLocation = { kind: "pipeline" } | { kind: "pipelines"; index: number } | { kind: "root" };
 
-const isTargetObject = (value: unknown): value is ConditionalEdgeTarget =>
+/**
+ * The parsed YAML document the canvas was built from. Everything the canvas cannot model
+ * (execution_sequence, variables, conditional edges, other top-level keys, other pipelines in a
+ * `pipelines:` list) is written back unchanged by {@link nodesToYaml}.
+ */
+export interface PipelineYamlBase {
+  document: YamlObject;
+  location: DefinitionLocation;
+}
+
+/** Canvas edge data carried for edges that came from YAML. */
+export interface PipelineEdgeData extends Record<string, unknown> {
+  condition?: string;
+}
+
+type Pair = { source: string; target: string };
+
+const EXECUTOR_KNOWN_KEYS = new Set(["id", "name", "type", "position", "description", "settings"]);
+const PLAIN_EDGE_KEYS = new Set(["from", "to", "type", "wait_strategy"]);
+const PLAIN_EDGE_TYPES = new Set([undefined, "sequential", "parallel", "join"]);
+const EDGE_STYLE = { stroke: "hsl(var(--secondary))", strokeWidth: 2 };
+const CONDITIONAL_EDGE_STYLE = { ...EDGE_STYLE, strokeDasharray: "6 4" };
+
+const isObject = (value: unknown): value is YamlObject =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** True when the edge carries a condition or is the default route. */
-export function hasEdgeCondition(edge: Edge): boolean {
-  const data = edge.data as EdgeConditionData | undefined;
-  return !!data?.isDefault || !!data?.condition?.trim();
-}
+const clone = <T>(value: T): T => (value === undefined ? value : (JSON.parse(JSON.stringify(value)) as T));
+
+const asList = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : typeof value === "string" ? [value] : [];
+
+const pairKey = (source: string, target: string) => `${source}->${target}`;
+
+/** Targets of an edge definition, with the per-target condition when the edge is conditional. */
+const edgeTargets = (edge: PipelineYamlEdge): { target: string; condition?: string }[] => {
+  const edgeCondition = typeof edge.condition === "string" ? edge.condition : undefined;
+  if (Array.isArray(edge.to)) {
+    return (edge.to as unknown[]).flatMap((item) => {
+      if (typeof item === "string") return [{ target: item, condition: edgeCondition }];
+      if (isObject(item) && typeof item.target === "string") {
+        return [{ target: item.target, condition: typeof item.condition === "string" ? item.condition : edgeCondition }];
+      }
+      return [];
+    });
+  }
+  return typeof edge.to === "string" ? [{ target: edge.to, condition: edgeCondition }] : [];
+};
+
+/** Expand an edge definition into its (source, target) pairs. */
+const edgePairs = (edge: PipelineYamlEdge): (Pair & { condition?: string })[] =>
+  asList(edge.from).flatMap((source) => edgeTargets(edge).map(({ target, condition }) => ({ source, target, condition })));
+
+/** An edge definition the canvas grouping reproduces exactly (no conditions, no extra keys). */
+const isPlainEdge = (edge: PipelineYamlEdge): boolean =>
+  Object.keys(edge).every((key) => PLAIN_EDGE_KEYS.has(key)) &&
+  PLAIN_EDGE_TYPES.has(edge.type) &&
+  (edge.wait_strategy === undefined || edge.wait_strategy === "all") &&
+  (!Array.isArray(edge.to) || (edge.to as unknown[]).every((item) => typeof item === "string"));
+
+const sequencePairs = (sequence: unknown): Pair[] => {
+  const ids = asList(sequence);
+  return ids.slice(1).map((target, index) => ({ source: ids[index], target }));
+};
 
 /**
- * True when the edge belongs to the conditional routing of its source: it has a condition, is the default
- * route, or carries the routing mode (an unconditional target of a conditional edge). The other connections
- * of the same source are ordinary edges, written as sequential, parallel or join edges.
+ * Locate the pipeline definition shown on the canvas. For a `pipelines:` list this is the entry
+ * named like the saved pipeline, else the first entry no other entry uses as a sub-pipeline.
  */
-export function isInConditionalRouting(edge: Edge): boolean {
-  const mode = (edge.data as EdgeConditionData | undefined)?.routingMode;
-  return hasEdgeCondition(edge) || mode === "first" || mode === "all";
-}
+const locateDefinition = (document: YamlObject, preferredName?: string): DefinitionLocation => {
+  if (Array.isArray(document.pipelines) && document.pipelines.length > 0) {
+    const pipelines = document.pipelines as unknown[];
+    const named = preferredName ? pipelines.findIndex((p) => isObject(p) && p.name === preferredName) : -1;
+    if (named >= 0) return { kind: "pipelines", index: named };
+    const referenced = new Set<string>();
+    pipelines.forEach((p) => {
+      if (!isObject(p) || !Array.isArray(p.executors)) return;
+      (p.executors as unknown[]).forEach((e) => {
+        if (isObject(e) && isObject(e.settings) && typeof e.settings.pipeline === "string") {
+          referenced.add(e.settings.pipeline);
+        }
+      });
+    });
+    const main = pipelines.findIndex((p) => isObject(p) && typeof p.name === "string" && !referenced.has(p.name));
+    return { kind: "pipelines", index: main >= 0 ? main : 0 };
+  }
+  if (isObject(document.pipeline)) return { kind: "pipeline" };
+  return { kind: "root" };
+};
 
-/** The connections of `source` that take part in its conditional routing. */
-export function getConditionalRoutingEdges(edges: Edge[], source: string): Edge[] {
-  return edges.filter((edge) => edge.source === source && isInConditionalRouting(edge));
-}
-
-function buildEdgeLabel(data: EdgeConditionData): string {
-  const text = data.isDefault ? DEFAULT_ROUTE_CONDITION : (data.condition ?? "").replace(/\s+/g, " ").trim();
-  return text.length > EDGE_LABEL_MAX_LENGTH ? `${text.slice(0, EDGE_LABEL_MAX_LENGTH - 1).trimEnd()}…` : text;
-}
+const getDefinition = (base: PipelineYamlBase): YamlObject => {
+  const { document, location } = base;
+  if (location.kind === "pipeline") return document.pipeline as YamlObject;
+  if (location.kind === "pipelines") return (document.pipelines as YamlObject[])[location.index];
+  return document;
+};
 
 /**
- * Return the edge carrying the given condition data and the presentation that matches it:
- * the conditional colour, a label (the condition, or `default`) and the conditional edge type when it has a
- * condition, the plain connection style (and the default edge type) otherwise. Empty data makes the edge an
- * ordinary connection (no condition, default flag or routing mode). Data with only a routing mode keeps the
- * edge in its source's conditional routing as an unconditional target.
+ * Group (source, target) pairs the way the canvas always has: one source to several targets is a
+ * parallel edge, several sources into one target a join (wait for all), everything else sequential.
  */
-export function setEdgeConditionData(edge: Edge, data: EdgeConditionData): Edge {
-  const clean: EdgeConditionData = {};
-  const condition = data.isDefault ? undefined : data.condition?.trim() || undefined;
-  if (condition) clean.condition = condition;
-  if (data.isDefault) clean.isDefault = true;
-  if (data.routingMode) clean.routingMode = data.routingMode;
+const groupPairs = (pairs: Pair[]): PipelineYamlEdge[] => {
+  const targetsBySource = new Map<string, string[]>();
+  const sourcesByTarget = new Map<string, string[]>();
+  pairs.forEach(({ source, target }) => {
+    targetsBySource.set(source, [...(targetsBySource.get(source) ?? []), target]);
+    sourcesByTarget.set(target, [...(sourcesByTarget.get(target) ?? []), source]);
+  });
 
-  const nextData: Record<string, unknown> = { ...(edge.data ?? {}) };
-  delete nextData.condition;
-  delete nextData.isDefault;
-  delete nextData.routingMode;
-  Object.assign(nextData, clean);
+  const result: PipelineYamlEdge[] = [];
+  const processed = new Set<string>();
+  pairs.forEach(({ source, target }) => {
+    const sourceTargets = targetsBySource.get(source) ?? [];
+    const targetSources = sourcesByTarget.get(target) ?? [];
+    if (sourceTargets.length > 1) {
+      const key = `${source}->[${[...sourceTargets].sort().join(",")}]`;
+      if (!processed.has(key)) {
+        result.push({ from: source, to: sourceTargets, type: "parallel" });
+        processed.add(key);
+      }
+    } else if (targetSources.length > 1) {
+      const key = `[${[...targetSources].sort().join(",")}]->${target}`;
+      if (!processed.has(key)) {
+        result.push({ from: targetSources, to: target, type: "join", wait_strategy: "all" });
+        processed.add(key);
+      }
+    } else {
+      const key = pairKey(source, target);
+      if (!processed.has(key)) {
+        result.push({ from: source, to: target, type: "sequential" });
+        processed.add(key);
+      }
+    }
+  });
+  return result;
+};
 
-  // Drop the previous label and data; they are rebuilt from the condition below
-  const {
-    label, labelStyle, labelShowBg, labelBgStyle, labelBgPadding, labelBgBorderRadius, ariaLabel, data: previousData,
-    ...rest
-  } = edge;
-  const base: Edge = Object.keys(nextData).length > 0 ? { ...rest, data: nextData } : rest;
+/**
+ * Keep the parts of an advanced edge definition (conditional routing, wait_strategy any, extra
+ * keys) whose connections still exist on the canvas. Returns null when none remain.
+ */
+const shrinkEdge = (edge: PipelineYamlEdge, canvas: Set<string>): PipelineYamlEdge | null => {
+  const sources = asList(edge.from);
+  const exists = (target: string) => sources.some((source) => canvas.has(pairKey(source, target)));
+  let to: PipelineYamlEdge["to"];
+  if (Array.isArray(edge.to)) {
+    const kept = (edge.to as unknown[]).filter((item) =>
+      typeof item === "string" ? exists(item) : isObject(item) && typeof item.target === "string" && exists(item.target)
+    );
+    if (kept.length === 0) return null;
+    to = kept as PipelineYamlEdge["to"];
+  } else if (typeof edge.to === "string" && exists(edge.to)) {
+    to = edge.to;
+  } else {
+    return null;
+  }
+  const targets = edgeTargets({ ...edge, to }).map((t) => t.target);
+  const keptSources = sources.filter((source) => targets.some((target) => canvas.has(pairKey(source, target))));
+  if (keptSources.length === 0) return null;
+  return { ...clone(edge), from: Array.isArray(edge.from) ? keptSources : keptSources[0], to: clone(to) };
+};
 
-  if (!hasEdgeCondition({ ...base, data: clean } as Edge)) {
-    const plain: Edge = { ...base, animated: true, style: { ...PLAIN_EDGE_STYLE } };
-    if (plain.type === CONDITIONAL_EDGE_TYPE) plain.type = "default";
-    return plain;
+/**
+ * Build the YAML `edges` list from the canvas connections. The original definitions are kept
+ * verbatim while the connections are unchanged; after canvas edits, advanced definitions
+ * (conditions, wait strategies, extra keys) are kept for the connections that still exist and the
+ * remaining connections are grouped into sequential, parallel and join edges.
+ */
+const buildEdges = (
+  canvasEdges: Edge[],
+  baseEdges: PipelineYamlEdge[] | null,
+  basePairs: Pair[]
+): { edges: PipelineYamlEdge[]; unchanged: boolean } => {
+  const canvasPairs: Pair[] = [];
+  const canvas = new Set<string>();
+  canvasEdges.forEach(({ source, target }) => {
+    const key = pairKey(source, target);
+    if (!canvas.has(key)) {
+      canvas.add(key);
+      canvasPairs.push({ source, target });
+    }
+  });
+
+  const base = new Set(basePairs.map(({ source, target }) => pairKey(source, target)));
+  const unchanged = base.size === canvas.size && [...canvas].every((key) => base.has(key));
+  if (unchanged && baseEdges) {
+    return { edges: clone(baseEdges), unchanged };
   }
 
-  return {
-    ...base,
-    type: CONDITIONAL_EDGE_TYPE,
-    animated: true,
-    style: { ...CONDITIONAL_EDGE_STYLE },
-    label: buildEdgeLabel(clean),
-    labelStyle: {
-      fontSize: 11,
-      fontWeight: 600,
-      fontStyle: clean.isDefault ? "italic" : "normal",
-      fill: "hsl(var(--foreground))",
+  const result: PipelineYamlEdge[] = [];
+  const consumed = new Set<string>();
+  (baseEdges ?? []).forEach((edge) => {
+    if (isPlainEdge(edge)) return;
+    const kept = shrinkEdge(edge, canvas);
+    if (!kept) return;
+    edgePairs(kept).forEach(({ source, target }) => consumed.add(pairKey(source, target)));
+    result.push(kept);
+  });
+  result.push(...groupPairs(canvasPairs.filter(({ source, target }) => !consumed.has(pairKey(source, target)))));
+  return { edges: result, unchanged };
+};
+
+/** Drop settings left unset (undefined, null or empty) so the executor's own defaults apply. */
+export const cleanSettings = (settings: Record<string, unknown> | undefined): Record<string, unknown> => {
+  const result: Record<string, unknown> = {};
+  Object.entries(settings ?? {}).forEach(([key, value]) => {
+    if (value === undefined || value === null || value === "") return;
+    result[key] = value;
+  });
+  return result;
+};
+
+const nodeToExecutor = (node: PipelineNode): PipelineYamlExecutor => {
+  const config: ExecutorNodeConfig = node.data.config ?? {};
+  const settings = cleanSettings(config.settings);
+  const description = config.description?.trim();
+
+  const executor: PipelineYamlExecutor = {
+    id: node.id,
+    name: config.name || node.data.label || node.data.executor?.name || "Unnamed",
+    type: node.data.executor?.id || "unknown",
+    position: {
+      x: Math.round(node.position.x),
+      y: Math.round(node.position.y),
     },
-    labelShowBg: true,
-    labelBgStyle: { fill: "hsl(var(--card))", stroke: "hsl(var(--primary))", strokeWidth: 1 },
-    labelBgPadding: [6, 3],
-    labelBgBorderRadius: 4,
-    ariaLabel: `Condition: ${clean.isDefault ? DEFAULT_ROUTE_CONDITION : clean.condition}`,
-  };
-}
-
-/**
- * Rebuild the presentation of the conditional connections of a saved canvas from their condition data (the
- * style, the label and the edge type), so canvases saved with an earlier style look like new ones.
- * Ordinary connections are returned unchanged.
- */
-export function restoreEdgePresentation(edges: Edge[]): Edge[] {
-  return edges.map((edge) =>
-    isInConditionalRouting(edge) ? setEdgeConditionData(edge, edge.data as EdgeConditionData) : edge
-  );
-}
-
-/**
- * Apply an edit of the condition dialog: set the condition or default flag of one connection and the
- * routing mode of the conditional routing of its source. Saving makes the connection part of that routing
- * (the other, untouched connections of the source stay ordinary). `removeFromRouting` makes it ordinary
- * again. When no connection of the routing keeps a condition or default, all of them go back to ordinary
- * connections.
- */
-export function applyEdgeCondition(edges: Edge[], edgeId: string, update: EdgeConditionUpdate): Edge[] {
-  const edited = edges.find((edge) => edge.id === edgeId);
-  if (!edited) return edges;
-  const remove = !!update.removeFromRouting;
-
-  const fieldsOf = (edge: Edge): EdgeConditionData => {
-    const data = edge.data as EdgeConditionData | undefined;
-    if (edge.id !== edgeId) return { condition: data?.condition, isDefault: data?.isDefault };
-    return remove ? {} : { condition: update.condition, isDefault: update.isDefault };
+    ...(description ? { description } : {}),
+    ...(Object.keys(settings).length > 0 ? { settings } : {}),
+    ...clone(config.extra ?? {}),
   };
 
-  const routing = edges.filter(
-    (edge) => edge.source === edited.source && (edge.id === edgeId ? !remove : isInConditionalRouting(edge))
-  );
-  const routingIds = new Set(routing.map((edge) => edge.id));
-  const routingIsConditional = routing.some((edge) => hasEdgeCondition({ ...edge, data: fieldsOf(edge) } as Edge));
+  // Sub-pipeline nodes reference a saved pipeline
+  const selectedPipelineId = node.data.selectedPipelineId || config.selectedPipelineId;
+  if (node.type === "subpipeline" && selectedPipelineId) {
+    executor.settings = {
+      ...(executor.settings || {}),
+      pipeline_id: selectedPipelineId,
+      pipeline: node.data.selectedPipelineName || config.selectedPipelineName || "Unknown Pipeline",
+    };
+  }
 
-  return edges.map((edge) => {
-    if (edge.source !== edited.source) return edge;
-
-    // Nothing conditional is left: every connection that took part goes back to an ordinary one
-    if (!routingIsConditional) {
-      return edge.id === edgeId || isInConditionalRouting(edge) ? setEdgeConditionData(edge, {}) : edge;
-    }
-    if (edge.id === edgeId) {
-      return setEdgeConditionData(edge, remove ? {} : { ...fieldsOf(edge), routingMode: update.routingMode });
-    }
-    if (remove || !routingIds.has(edge.id)) return edge;
-    return setEdgeConditionData(edge, { ...fieldsOf(edge), routingMode: update.routingMode });
-  });
-}
-
-/** Routing mode of a conditional routing, from its connections ("all" when none records one). */
-export function getSourceRoutingMode(routingEdges: Edge[]): EdgeRoutingMode {
-  const recorded = routingEdges
-    .map((edge) => (edge.data as EdgeConditionData | undefined)?.routingMode)
-    .find((mode) => mode === "first" || mode === "all");
-  return recorded ?? "all";
-}
+  return executor;
+};
 
 /**
- * Problems that make the conditional connections of a pipeline invalid (the pipeline engine rejects them
- * when it builds the pipeline). Only the connections that take part in a source's conditional routing are
- * checked; its ordinary connections are not. `nodeName` turns an executor id into a readable name.
- */
-export function findConditionalEdgeIssues(edges: Edge[], nodeName: (nodeId: string) => string = (id) => id): string[] {
-  const routingBySource = new Map<string, Edge[]>();
-  edges.filter(isInConditionalRouting).forEach((edge) => {
-    routingBySource.set(edge.source, [...(routingBySource.get(edge.source) ?? []), edge]);
-  });
-
-  const issues: string[] = [];
-  routingBySource.forEach((routing, source) => {
-    if (!routing.some(hasEdgeCondition)) return;
-
-    const defaults = routing.filter((edge) => (edge.data as EdgeConditionData | undefined)?.isDefault);
-    if (defaults.length > 1) {
-      issues.push(`"${nodeName(source)}" has more than one default connection.`);
-    }
-    if (getSourceRoutingMode(routing) === "first") {
-      routing
-        .filter((edge) => !hasEdgeCondition(edge))
-        .forEach((edge) => {
-          issues.push(
-            `First match: the connection "${nodeName(source)}" → "${nodeName(edge.target)}" needs a condition or must be the default route.`
-          );
-        });
-    }
-  });
-  return issues;
-}
-
-function toConditionalYamlEdge(source: string, routing: Edge[]): YamlEdge {
-  return {
-    from: source,
-    to: routing.map((edge) => {
-      const data = edge.data as EdgeConditionData | undefined;
-      const target: ConditionalEdgeTarget = { target: edge.target };
-      if (data?.isDefault) {
-        target.condition = DEFAULT_ROUTE_CONDITION;
-      } else if (data?.condition?.trim()) {
-        target.condition = data.condition.trim();
-      }
-      return target;
-    }),
-    type: getSourceRoutingMode(routing) === "first" ? "conditional" : "conditional_parallel",
-  };
-}
-
-/**
- * Convert ReactFlow nodes and edges to YAML format
+ * Convert canvas nodes and edges to pipeline YAML. When `base` is given (the YAML the canvas was
+ * built from), every key the canvas doesn't model is preserved.
  */
 export function nodesToYaml(
-  nodes: Node[],
+  nodes: PipelineNode[],
   edges: Edge[],
   pipelineName?: string,
-  pipelineDescription?: string
+  pipelineDescription?: string,
+  base?: PipelineYamlBase | null
 ): string {
-  // The connections of a source that take part in its conditional routing (a condition, the default route or
-  // the routing mode on the edge) are written as one conditional edge. The other connections of that source
-  // stay ordinary and go through the sequential, parallel and join logic below. A routing without any
-  // condition or default is not conditional.
-  const routingBySource = new Map<string, Edge[]>();
-  edges.filter(isInConditionalRouting).forEach((edge) => {
-    routingBySource.set(edge.source, [...(routingBySource.get(edge.source) ?? []), edge]);
-  });
-  const conditionalRoutings = new Map<string, Edge[]>();
-  routingBySource.forEach((routing, source) => {
-    if (routing.some(hasEdgeCondition)) conditionalRoutings.set(source, routing);
-  });
-  const isConditionalEdge = (edge: Edge) => conditionalRoutings.get(edge.source)?.includes(edge) ?? false;
+  const nodeIds = new Set(nodes.map((node) => node.id));
+  const visibleEdges = edges.filter((edge) => nodeIds.has(edge.source) && nodeIds.has(edge.target));
 
-  // Group the ordinary edges by source to detect parallel patterns
-  const edgesBySource = new Map<string, string[]>();
-  const edgesByTarget = new Map<string, string[]>();
-  
-  edges.forEach((edge) => {
-    if (isConditionalEdge(edge)) return;
+  const document: YamlObject = base ? clone(base.document) : {};
+  const location: DefinitionLocation = base?.location ?? { kind: "pipeline" };
+  const baseDefinition: YamlObject = base ? clone(getDefinition(base)) : {};
 
-    // Group by source
-    if (!edgesBySource.has(edge.source)) {
-      edgesBySource.set(edge.source, []);
-    }
-    edgesBySource.get(edge.source)!.push(edge.target);
-    
-    // Group by target
-    if (!edgesByTarget.has(edge.target)) {
-      edgesByTarget.set(edge.target, []);
-    }
-    edgesByTarget.get(edge.target)!.push(edge.source);
-  });
-  
-  // Convert edges to YAML format
-  const yamlEdges: YamlEdge[] = [];
-  
-  const processedPairs = new Set<string>();
-  
-  edges.forEach((edge) => {
-    // Conditional routing: one edge per source with a target object per connection
-    if (isConditionalEdge(edge)) {
-      const pairKey = `conditional:${edge.source}`;
-      if (!processedPairs.has(pairKey)) {
-        yamlEdges.push(toConditionalYamlEdge(edge.source, conditionalRoutings.get(edge.source)!));
-        processedPairs.add(pairKey);
-      }
-      return;
-    }
+  const baseEdges = Array.isArray(baseDefinition.edges) ? (baseDefinition.edges as PipelineYamlEdge[]) : null;
+  const hasSequence = Array.isArray(baseDefinition.execution_sequence);
+  const basePairs = !base ? [] : baseEdges ? baseEdges.flatMap(edgePairs) : sequencePairs(baseDefinition.execution_sequence);
+  const { edges: yamlEdges, unchanged } = buildEdges(visibleEdges, baseEdges, basePairs);
 
-    const sourceTargets = edgesBySource.get(edge.source) || [];
-    const targetSources = edgesByTarget.get(edge.target) || [];
-    
-    // Check if this is a parallel fan-out (one source, multiple targets)
-    if (sourceTargets.length > 1) {
-      const pairKey = `${edge.source}->${sourceTargets.sort().join(",")}`;
-      if (!processedPairs.has(pairKey)) {
-        yamlEdges.push({
-          from: edge.source,
-          to: sourceTargets,
-          type: "parallel",
-        });
-        processedPairs.add(pairKey);
-      }
-    }
-    // Check if this is a join fan-in (multiple sources, one target)
-    else if (targetSources.length > 1) {
-      const pairKey = `${targetSources.sort().join(",")}->${edge.target}`;
-      if (!processedPairs.has(pairKey)) {
-        yamlEdges.push({
-          from: targetSources,
-          to: edge.target,
-          type: "join",
-          wait_strategy: "all",
-        });
-        processedPairs.add(pairKey);
-      }
-    }
-    // Simple sequential edge
-    else {
-      const pairKey = `${edge.source}->${edge.target}`;
-      if (!processedPairs.has(pairKey)) {
-        yamlEdges.push({
-          from: edge.source,
-          to: edge.target,
-          type: "sequential",
-        });
-        processedPairs.add(pairKey);
-      }
-    }
-  });
+  // name and description lead for new documents; existing documents keep their key order
+  const definition: YamlObject = { name: undefined, description: undefined, ...baseDefinition };
+  definition.name = pipelineName || (baseDefinition.name as string) || "Untitled Pipeline";
+  definition.description = pipelineDescription ?? (baseDefinition.description as string) ?? "";
+  definition.executors = nodes.map(nodeToExecutor);
+  if (hasSequence) {
+    definition.execution_sequence = asList(baseDefinition.execution_sequence).filter((id) => nodeIds.has(id));
+  }
+  // A pipeline defined only by execution_sequence keeps that form until its connections change
+  if (baseEdges || !hasSequence || !unchanged) {
+    definition.edges = yamlEdges;
+  }
 
-  const pipelineData: PipelineYamlFormat = {
-    pipeline: {
-      name: pipelineName || "Untitled Pipeline",
-      description: pipelineDescription || "",
-      executors: nodes.map((node) => {
-        // Extract the actual settings from node.data.config
-        const actualSettings = node.data.config?.settings || {};
-        
-        const executor: any = {
-          id: node.id,
-          name: node.data.config?.name || node.data.label || node.data.executor?.name || "Unnamed",
-          type: node.data.executor?.id || "unknown",
-          position: {
-            x: Math.round(node.position.x),
-            y: Math.round(node.position.y),
-          },
-          ...(node.data.config?.description || node.data.executor?.description
-            ? { description: node.data.config?.description || node.data.executor.description }
-            : {}),
-          ...(Object.keys(actualSettings).length > 0
-            ? { settings: actualSettings }
-            : {}),
-        };
+  if (location.kind === "pipeline") {
+    document.pipeline = definition;
+  } else if (location.kind === "pipelines") {
+    const pipelines = [...(document.pipelines as unknown[])];
+    pipelines[location.index] = definition;
+    document.pipelines = pipelines;
+  } else {
+    Object.keys(document).forEach((key) => delete document[key]);
+    Object.assign(document, definition);
+  }
 
-        // Handle sub-pipeline with pipeline reference
-        if (node.type === "subpipeline" && (node.data.selectedPipelineId || node.data.config?.selectedPipelineId)) {
-          executor.settings = {
-            ...(executor.settings || {}),
-            pipeline_id: node.data.selectedPipelineId || node.data.config?.selectedPipelineId,
-            pipeline: node.data.selectedPipelineName || node.data.config?.selectedPipelineName || "Unknown Pipeline",
-          };
-        }
-
-        return executor;
-      }),
-      edges: yamlEdges,
-    },
-  };
-
-  return yaml.dump(pipelineData, {
-    indent: 2,
-    lineWidth: 120,
-    noRefs: true,
-    //flowLevel: 3, // Use flow style for nested arrays (like edge to/from arrays)
-  });
+  return dump(document, { indent: 2, lineWidth: 120, noRefs: true });
 }
 
-/*
- * Layered layout for executors without a saved position (pipelines published as YAML only).
- * Executor cards are 220 px wide and about 115 px high (sub-pipeline and for-each cards are wider and
- * taller); connection labels sit halfway between two rows.
- */
-// Card sizes by node type (executor cards are fixed at 220 x 117 px; sub-pipeline and for-each cards grow with
-// their content, these are typical sizes). Connection labels sit halfway between two rows.
-const LAYOUT_NODE_SIZES: Record<string, { width: number; height: number }> = {
-  executor: { width: 220, height: 120 },
-  subpipeline: { width: 360, height: 280 },
-  foreachcontent: { width: 360, height: 260 },
+/** Canvas node type for an executor. */
+export const getNodeType = (executor?: Pick<ExecutorWithUI, "id" | "category"> | null): string => {
+  if (executor?.category === "pipeline") return "subpipeline";
+  if (executor?.category === "control_flow" || executor?.id === "for_each_content") return "foreachcontent";
+  return "executor";
 };
-const LAYOUT_COLUMN_GAP = 100; // between the cards of a row
-// Targets of conditional connections show a label (up to about 192 px) at the middle of each connection, so
-// two labelled siblings need twice that between their centres
-const LAYOUT_LABELLED_COLUMN_GAP = 180;
-const LAYOUT_ROW_GAP = 80; // between rows (executor rows are 200 px apart)
-const LAYOUT_ORIGIN_X = 50;
 
-const layoutSize = (node: Node) => LAYOUT_NODE_SIZES[node.type ?? "executor"] ?? LAYOUT_NODE_SIZES.executor;
+/** Create a canvas edge with the builder's standard styling (dashed and labelled when conditional). */
+export const makeCanvasEdge = (source: string, target: string, index: number, condition?: string): Edge => ({
+  id: `${source}-${target}-${index}`,
+  source,
+  target,
+  type: "default",
+  animated: true,
+  markerEnd: { type: MarkerType.ArrowClosed },
+  style: condition ? CONDITIONAL_EDGE_STYLE : EDGE_STYLE,
+  ...(condition
+    ? {
+        label: condition.length > 40 ? `${condition.slice(0, 40)}…` : condition,
+        data: { condition } satisfies PipelineEdgeData,
+        labelStyle: { fontSize: 10 },
+      }
+    : {}),
+});
 
-/** Positions as close as possible to `desired` (least squares) with `gaps[k]` at least between neighbours k and k+1. */
-function placeRow(desired: number[], gaps: number[]): number[] {
-  const offsets: number[] = [];
-  desired.forEach((_, k) => offsets.push(k === 0 ? 0 : offsets[k - 1] + gaps[k - 1]));
+const LAYOUT_X_GAP = 300;
+const LAYOUT_Y_GAP = 170;
+const LAYOUT_ORIGIN = { x: 250, y: 50 };
 
-  // Pool adjacent violators on the positions without the minimum gaps
-  const blocks: Array<{ sum: number; count: number }> = [];
-  desired.forEach((value, k) => {
-    blocks.push({ sum: value - offsets[k], count: 1 });
-    while (blocks.length > 1) {
-      const last = blocks[blocks.length - 1];
-      const previous = blocks[blocks.length - 2];
-      if (previous.sum / previous.count <= last.sum / last.count) break;
-      previous.sum += last.sum;
-      previous.count += last.count;
-      blocks.pop();
-    }
+/**
+ * Layered top-to-bottom layout (longest path from the roots), used for executors without a position.
+ */
+export function layoutNodes(ids: string[], pairs: Pair[]): Record<string, { x: number; y: number }> {
+  const idSet = new Set(ids);
+  const incoming = new Map<string, string[]>();
+  pairs.forEach(({ source, target }) => {
+    if (!idSet.has(source) || !idSet.has(target) || source === target) return;
+    incoming.set(target, [...(incoming.get(target) ?? []), source]);
   });
 
-  const positions: number[] = [];
-  blocks.forEach((block) => {
-    for (let i = 0; i < block.count; i++) positions.push(block.sum / block.count + offsets[positions.length]);
+  const layer = new Map<string, number>();
+  const visiting = new Set<string>();
+  const depth = (id: string): number => {
+    if (layer.has(id)) return layer.get(id)!;
+    if (visiting.has(id)) return 0; // cycle guard
+    visiting.add(id);
+    const parents = incoming.get(id) ?? [];
+    const value = parents.length ? Math.max(...parents.map(depth)) + 1 : 0;
+    visiting.delete(id);
+    layer.set(id, value);
+    return value;
+  };
+  ids.forEach(depth);
+
+  const byLayer = new Map<number, string[]>();
+  ids.forEach((id) => {
+    const l = layer.get(id) ?? 0;
+    byLayer.set(l, [...(byLayer.get(l) ?? []), id]);
+  });
+
+  const positions: Record<string, { x: number; y: number }> = {};
+  byLayer.forEach((members, l) => {
+    members.forEach((id, i) => {
+      positions[id] = {
+        x: LAYOUT_ORIGIN.x + (i - (members.length - 1) / 2) * LAYOUT_X_GAP,
+        y: LAYOUT_ORIGIN.y + l * LAYOUT_Y_GAP,
+      };
+    });
   });
   return positions;
 }
 
-/**
- * Deterministic layered layout: the row of an executor is its longest path from the start executors (the edges
- * that close a cycle are ignored, executors that cannot be reached go to a last row), the order within a row
- * follows the average position of the parents, and each row is centred on its parents. Returns the top-left
- * position of each node.
- */
-function layeredLayout(nodes: Node[], edges: Edge[]): Map<string, { x: number; y: number }> {
-  const ids = nodes.map((node) => node.id);
-  const sizeOf = new Map(nodes.map((node) => [node.id, layoutSize(node)] as const));
-  const index = new Map(ids.map((id, position) => [id, position] as const));
-  const childrenOf = new Map<string, string[]>(ids.map((id) => [id, []]));
-  const hasParent = new Set<string>();
-  const labelledParents = new Map<string, Set<string>>();
-  edges.forEach((edge) => {
-    const children = childrenOf.get(edge.source);
-    if (!children || !index.has(edge.target) || edge.source === edge.target || children.includes(edge.target)) return;
-    children.push(edge.target);
-    hasParent.add(edge.target);
-    if (hasEdgeCondition(edge)) {
-      labelledParents.set(edge.target, (labelledParents.get(edge.target) ?? new Set<string>()).add(edge.source));
-    }
-  });
-
-  const starts = ids.filter((id) => !hasParent.has(id));
-  const roots = starts.length > 0 ? starts : ids.slice(0, 1);
-  const keptChildren = new Map<string, string[]>(ids.map((id) => [id, []]));
-  const keptParents = new Map<string, string[]>(ids.map((id) => [id, []]));
-  const state = new Map<string, "open" | "done">();
-  const postOrder: string[] = [];
-  const visit = (id: string) => {
-    state.set(id, "open");
-    childrenOf.get(id)!.forEach((child) => {
-      if (state.get(child) === "open") return; // closes a cycle
-      keptChildren.get(id)!.push(child);
-      keptParents.get(child)!.push(id);
-      if (!state.has(child)) visit(child);
-    });
-    state.set(id, "done");
-    postOrder.push(id);
-  };
-  roots.forEach((root) => {
-    if (!state.has(root)) visit(root);
-  });
-
-  const level = new Map<string, number>(roots.map((id) => [id, 0]));
-  [...postOrder].reverse().forEach((id) => {
-    const next = (level.get(id) ?? 0) + 1;
-    keptChildren.get(id)!.forEach((child) => level.set(child, Math.max(level.get(child) ?? 0, next)));
-  });
-  const lastLevel = Math.max(0, ...level.values());
-  ids.filter((id) => !state.has(id)).forEach((id) => level.set(id, lastLevel + 1));
-
-  const rows: string[][] = [];
-  ids.forEach((id) => {
-    const rowIndex = level.get(id)!;
-    rows[rowIndex] = [...(rows[rowIndex] ?? []), id];
-  });
-
-  const shareLabelledParent = (a: string, b: string) =>
-    [...(labelledParents.get(a) ?? [])].some((parent) => labelledParents.get(b)?.has(parent));
-
-  // Horizontal positions are card centres, so a parent sits above the middle of its children
-  const centreOf = new Map<string, number>();
-  rows.forEach((row) => {
-    const ordered = row
-      .map((id) => {
-        const parentCentres = keptParents.get(id)!.map((parent) => centreOf.get(parent)!);
-        return {
-          id,
-          key: parentCentres.length > 0 ? parentCentres.reduce((sum, x) => sum + x, 0) / parentCentres.length : undefined,
-        };
-      })
-      .sort((a, b) => (a.key ?? 0) - (b.key ?? 0) || index.get(a.id)! - index.get(b.id)!);
-    const desired = ordered.map(
-      (entry, position) => entry.key ?? position * (LAYOUT_NODE_SIZES.executor.width + LAYOUT_COLUMN_GAP)
-    );
-    const gaps = ordered.slice(1).map((entry, position) => {
-      const previous = ordered[position].id;
-      const gap = shareLabelledParent(previous, entry.id) ? LAYOUT_LABELLED_COLUMN_GAP : LAYOUT_COLUMN_GAP;
-      return (sizeOf.get(previous)!.width + sizeOf.get(entry.id)!.width) / 2 + gap;
-    });
-    placeRow(desired, gaps).forEach((centre, position) => centreOf.set(ordered[position].id, centre));
-  });
-
-  const minLeft = Math.min(...ids.map((id) => centreOf.get(id)! - sizeOf.get(id)!.width / 2));
-  const rowTops: number[] = [];
-  let top = 0;
-  rows.forEach((row, rowIndex) => {
-    rowTops[rowIndex] = top;
-    top += Math.max(...row.map((id) => sizeOf.get(id)!.height)) + LAYOUT_ROW_GAP;
-  });
-
-  return new Map(
-    ids.map((id) => [
-      id,
-      {
-        x: Math.round(centreOf.get(id)! - sizeOf.get(id)!.width / 2 - minLeft + LAYOUT_ORIGIN_X),
-        y: rowTops[level.get(id)!],
-      },
-    ])
-  );
-}
+const isPosition = (value: unknown): value is { x: number; y: number } =>
+  isObject(value) && typeof value.x === "number" && typeof value.y === "number";
 
 /**
- * Convert YAML string back to ReactFlow nodes and edges
+ * Convert a pipeline YAML document to canvas nodes and edges.
+ *
+ * @param preferredName for `pipelines:` lists, the entry to show (the saved pipeline's name)
+ * @param fallbackPositions positions for executors without one in the YAML (e.g. stored UI nodes)
  */
 export function yamlToNodes(
   yamlString: string,
-  executorTypes: ExecutorWithUI[]
+  executorTypes: ExecutorWithUI[],
+  preferredName?: string,
+  fallbackPositions?: Record<string, { x: number; y: number }>
 ): {
-  nodes: Node[];
+  nodes: PipelineNode[];
   edges: Edge[];
   pipelineName: string;
   pipelineDescription: string;
+  base: PipelineYamlBase;
 } {
   try {
-    const data = yaml.load(yamlString) as PipelineYamlFormat;
-
-    if (!data.pipeline) {
-      throw new Error("Invalid pipeline YAML: missing 'pipeline' key");
+    const parsed = load(yamlString);
+    if (!isObject(parsed)) {
+      throw new Error("Invalid pipeline YAML: the document must be a mapping");
+    }
+    const base: PipelineYamlBase = { document: parsed, location: locateDefinition(parsed, preferredName) };
+    const definition = getDefinition(base);
+    if (!isObject(definition) || !Array.isArray(definition.executors)) {
+      throw new Error("Invalid pipeline YAML: missing 'pipeline.executors'");
     }
 
-    const { pipeline } = data;
-    const executorDefs = pipeline.executors || [];
+    const executors = (definition.executors as unknown[]).filter(
+      (e): e is PipelineYamlExecutor => isObject(e) && typeof e.id === "string" && typeof e.type === "string"
+    );
+    if (executors.length !== (definition.executors as unknown[]).length) {
+      throw new Error("Invalid pipeline YAML: every executor needs an 'id' and a 'type'");
+    }
 
-    // Convert executors to nodes
-    const nodes: Node[] = executorDefs.map((executor, executorIndex) => {
-      // Find the executor type from the catalog
+    const pairs: (Pair & { condition?: string })[] = Array.isArray(definition.edges)
+      ? (definition.edges as unknown[]).filter((e): e is PipelineYamlEdge => isObject(e)).flatMap(edgePairs)
+      : sequencePairs(definition.execution_sequence);
+
+    const ids = executors.map((executor) => executor.id);
+    const layout = layoutNodes(ids, pairs);
+
+    const nodes: PipelineNode[] = executors.map((executor) => {
       const executorType = executorTypes.find((et) => et.id === executor.type);
+      const isSubPipeline = executorType?.category === "pipeline";
+      const rawSettings = isObject(executor.settings) ? executor.settings : {};
+      // Saved-pipeline references of sub-pipeline nodes are edited through the node, not as settings
+      const { pipeline_id: pipelineId, pipeline: pipelineName, ...otherSettings } = rawSettings;
+      const extra: Record<string, unknown> = {};
+      Object.entries(executor).forEach(([key, value]) => {
+        if (!EXECUTOR_KNOWN_KEYS.has(key)) extra[key] = value;
+      });
+      const name = typeof executor.name === "string" && executor.name ? executor.name : executor.id;
+      const description = typeof executor.description === "string" ? executor.description : "";
 
-      // Separate pipeline_id from regular settings for sub-pipelines
-      const { pipeline_id, pipeline, ...regularSettings } = executor.settings || {};
-      
-      const nodeData: any = {
-        label: executor.name,
-        executor: executorType || {
-          id: executor.type,
-          name: executor.name,
-          category: "unknown",
-          color: "bg-gray-500",
-          icon: null,
-          description: executor.description || "",
-        },
+      const data: PipelineNodeData = {
+        label: name,
+        executor:
+          executorType ||
+          ({
+            id: executor.type,
+            name: executor.type,
+            type: executor.type,
+            category: "unknown",
+            color: "bg-gray-500",
+            icon: null,
+            description,
+          } as ExecutorWithUI),
         config: {
-          name: executor.name,
-          description: executor.description || "",
-          settings: regularSettings,
+          name,
+          description,
+          settings: isSubPipeline ? otherSettings : { ...rawSettings },
+          ...(Object.keys(extra).length > 0 ? { extra } : {}),
         },
       };
 
-      // Handle sub-pipeline with pipeline reference
-      if (executorType?.category === "pipeline" && pipeline_id) {
-        nodeData.selectedPipelineId = pipeline_id;
-        nodeData.config.selectedPipelineId = pipeline_id;
-        nodeData.selectedPipelineName = pipeline;
-        nodeData.config.selectedPipelineName = pipeline;
+      if (isSubPipeline && typeof pipelineId === "string") {
+        const selectedName = typeof pipelineName === "string" ? pipelineName : undefined;
+        data.selectedPipelineId = pipelineId;
+        data.selectedPipelineName = selectedName;
+        data.config = { ...data.config, selectedPipelineId: pipelineId, selectedPipelineName: selectedName };
       }
-
-      // Determine node type based on category
-      const getNodeType = (et: typeof executorType): string => {
-        if (et?.category === "pipeline") return "subpipeline";
-        if (et?.category === "control_flow" || et?.id === "for_each_content") return "foreachcontent";
-        return "executor";
-      };
 
       return {
         id: executor.id,
         type: getNodeType(executorType),
-        // Placeholder for executors without a saved position (a single column, kept for execution_sequence
-        // pipelines); pipelines with explicit edges get a layered layout below
-        position: executor.position || { x: 250, y: executorIndex * 150 },
-        data: nodeData,
+        position: isPosition(executor.position)
+          ? executor.position
+          : fallbackPositions?.[executor.id] ?? layout[executor.id] ?? { x: 0, y: 0 },
+        data,
       };
     });
 
-    // Convert connections to edges
+    const idSet = new Set(ids);
+    const seen = new Set<string>();
     const edges: Edge[] = [];
-    const edgeMap = new Map<string, boolean>(); // Track processed edges
-    
-    (pipeline.edges || []).forEach((edgeDef, index) => {
-      const from = edgeDef.from;
-      const to = edgeDef.to;
-      const targets = Array.isArray(to) ? to : isTargetObject(to) ? [to] : [];
-
-      // Conditional edge: `to` holds target objects ({ target, condition? }), one canvas edge per target
-      if (targets.some(isTargetObject)) {
-        if (typeof from !== "string") {
-          throw new Error("A conditional edge needs a single source in 'from'");
-        }
-        // `conditional` (also the default for target objects) = first match, `conditional_parallel` = every match
-        const routingMode: EdgeRoutingMode =
-          edgeDef.type === "conditional_parallel" || edgeDef.type === "parallel" ? "all" : "first";
-
-        targets.forEach((entry) => {
-          const targetId = isTargetObject(entry) ? entry.target : entry;
-          if (typeof targetId !== "string" || targetId === "") {
-            throw new Error(`An edge from '${from}' has a target without a 'target' id`);
-          }
-          const rawCondition = isTargetObject(entry) && entry.condition != null ? String(entry.condition).trim() : "";
-          const data: EdgeConditionData = { routingMode };
-          if (rawCondition.toLowerCase() === DEFAULT_ROUTE_CONDITION) {
-            data.isDefault = true;
-          } else if (rawCondition) {
-            data.condition = rawCondition;
-          }
-
-          const edgeKey = `${from}->${targetId}`;
-          if (!edgeMap.has(edgeKey)) {
-            edges.push(
-              setEdgeConditionData(
-                {
-                  id: `${from}-${targetId}-${edges.length}`,
-                  source: from,
-                  target: targetId,
-                  type: "default",
-                  markerEnd: { type: MarkerType.ArrowClosed },
-                },
-                data
-              )
-            );
-            edgeMap.set(edgeKey, true);
-          }
-        });
-      }
-      // Handle parallel edges: from -> [to1, to2, to3]
-      else if (typeof from === "string" && Array.isArray(to)) {
-        (to as string[]).forEach((target) => {
-          const edgeKey = `${from}->${target}`;
-          if (!edgeMap.has(edgeKey)) {
-            edges.push({
-              id: `${from}-${target}-${edges.length}`,
-              source: from,
-              target: target,
-              type: "default",
-              animated: true,
-              markerEnd: { type: "arrowclosed" as any },
-              style: { stroke: "hsl(var(--secondary))", strokeWidth: 2 },
-            });
-            edgeMap.set(edgeKey, true);
-          }
-        });
-      }
-      // Handle join edges: [from1, from2] -> to
-      else if (Array.isArray(from) && typeof to === "string") {
-        from.forEach((source) => {
-          const edgeKey = `${source}->${to}`;
-          if (!edgeMap.has(edgeKey)) {
-            edges.push({
-              id: `${source}-${to}-${edges.length}`,
-              source: source,
-              target: to,
-              type: "default",
-              animated: true,
-              markerEnd: { type: "arrowclosed" as any },
-              style: { stroke: "hsl(var(--secondary))", strokeWidth: 2 },
-            });
-            edgeMap.set(edgeKey, true);
-          }
-        });
-      }
-      // Handle sequential edge: from -> to
-      else if (typeof from === "string" && typeof to === "string") {
-        const edgeKey = `${from}->${to}`;
-        if (!edgeMap.has(edgeKey)) {
-          edges.push({
-            id: `${from}-${to}-${edges.length}`,
-            source: from,
-            target: to,
-            type: "default",
-            animated: true,
-            markerEnd: { type: "arrowclosed" as any },
-            style: { stroke: "hsl(var(--secondary))", strokeWidth: 2 },
-          });
-          edgeMap.set(edgeKey, true);
-        }
-      }
+    pairs.forEach(({ source, target, condition }) => {
+      const key = pairKey(source, target);
+      if (seen.has(key) || !idSet.has(source) || !idSet.has(target)) return;
+      seen.add(key);
+      edges.push(makeCanvasEdge(source, target, edges.length, condition));
     });
-
-    // No explicit edges: connect consecutive executors of execution_sequence
-    if (
-      (!pipeline.edges || pipeline.edges.length === 0) &&
-      Array.isArray(pipeline.execution_sequence)
-    ) {
-      const sequence = pipeline.execution_sequence;
-      for (let index = 0; index < sequence.length - 1; index++) {
-        const from = sequence[index];
-        const to = sequence[index + 1];
-        if (typeof from !== "string" || typeof to !== "string") continue;
-
-        const edgeKey = `${from}->${to}`;
-        if (!edgeMap.has(edgeKey)) {
-          edges.push({
-            id: `${from}-${to}-${index}`,
-            source: from,
-            target: to,
-            type: "default",
-            animated: true,
-            markerEnd: { type: MarkerType.ArrowClosed },
-            style: { stroke: "hsl(var(--secondary))", strokeWidth: 2 },
-          });
-          edgeMap.set(edgeKey, true);
-        }
-      }
-    }
-
-    // Executors without a saved position are laid out in rows by their connections. Saved positions are kept;
-    // when only some executors have one, the others form their own block below the positioned ones.
-    if (executorDefs.length > 0 && (pipeline.edges || []).length > 0) {
-      const unpositioned = nodes.filter((_, position) => !executorDefs[position].position);
-      if (unpositioned.length > 0) {
-        const layout = layeredLayout(unpositioned, edges);
-        const positioned = nodes.filter((_, position) => !!executorDefs[position].position);
-        const blockX = positioned.length > 0 ? Math.min(...positioned.map((node) => node.position.x)) : LAYOUT_ORIGIN_X;
-        const blockY =
-          positioned.length > 0
-            ? Math.max(...positioned.map((node) => node.position.y + layoutSize(node).height)) + LAYOUT_ROW_GAP
-            : 0;
-        unpositioned.forEach((node) => {
-          const point = layout.get(node.id)!;
-          node.position = { x: point.x - LAYOUT_ORIGIN_X + blockX, y: point.y + blockY };
-        });
-      }
-    }
 
     return {
       nodes,
       edges,
-      pipelineName: pipeline.name || "Untitled Pipeline",
-      pipelineDescription: pipeline.description || "",
+      pipelineName: typeof definition.name === "string" && definition.name ? definition.name : "Untitled Pipeline",
+      pipelineDescription: typeof definition.description === "string" ? definition.description : "",
+      base,
     };
   } catch (error) {
-    throw new Error(
-      `Failed to parse YAML: ${error instanceof Error ? error.message : "Unknown error"}`
-    );
+    throw new Error(`Failed to parse YAML: ${error instanceof Error ? error.message : "Unknown error"}`, {
+      cause: error,
+    });
   }
 }
 
@@ -798,7 +539,7 @@ export function validateYaml(yamlString: string): {
   error?: string;
 } {
   try {
-    yaml.load(yamlString);
+    load(yamlString);
     return { isValid: true };
   } catch (error) {
     return {

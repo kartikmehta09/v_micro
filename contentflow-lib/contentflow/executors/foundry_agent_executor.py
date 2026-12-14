@@ -606,34 +606,16 @@ class FoundryAgentExecutor(ParallelExecutor):
         ctx: WorkflowContext[Union[Content, List[Content]], Union[Content, List[Content]]]
     ) -> Union[Content, List[Content]]:
         """
-        Process one item or a list of items.
+        Process one item or a list of items with ParallelExecutor's batch handling.
 
-        The service connection is created for this call. Every item finishes before it is
-        released; then the first error, in input order, is raised.
+        The service connection is created for this call and released after every item has
+        finished. An empty batch (for example a conditional branch that received no item)
+        opens no connection.
         """
+        if isinstance(input, list) and not input:
+            return input
         async with self._connector_scope():
-            if not isinstance(input, list):
-                return await self._process_content_item_internal(input)
-
-            if self.max_concurrent <= 1:
-                results = []
-                for item in input:
-                    results.append(await self._process_content_item_internal(item))
-                return results
-
-            semaphore = asyncio.Semaphore(self.max_concurrent)
-
-            async def process_with_semaphore(item: Content) -> Content:
-                async with semaphore:
-                    return await self._process_content_item_internal(item)
-
-            outcomes = await asyncio.gather(
-                *(process_with_semaphore(item) for item in input), return_exceptions=True
-            )
-            for outcome in outcomes:
-                if isinstance(outcome, BaseException):
-                    raise outcome
-            return list(outcomes)
+            return await super().process_input(input, ctx)
 
     async def process_content_item(self, content: Content) -> Content:
         """Invoke the agent for one content item (called by ParallelExecutor with its timeout)."""

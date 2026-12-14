@@ -1,106 +1,46 @@
 """
-Conditional Routing Example (runs offline)
+Route the PDFs in 99-assets by document type with conditional edges (needs Azure OpenAI).
 
-Conditions on the connections between executors route each content item to the branch it
-belongs to. This example runs the two pipelines of ``conditional_config.yaml`` on a small set
-of support tickets, with catalog executors only (no Azure services needed):
-
-- ``first_match_routing``: ``type: conditional``, each ticket goes to the first target whose
-  condition it meets, or to the default target.
-- ``every_match_routing``: ``type: conditional_parallel``, each ticket goes to every target
-  whose condition it meets, followed by a join.
-
-Run it from this folder with the library environment::
-
+    export AZURE_OPENAI_ENDPOINT=https://<ai-services>.openai.azure.com/   # or set it in samples/.env
+    az login
     python conditional_example.py
+
+Without Azure, run the file-type variant instead:  cd .. && python run_patterns.py conditional_routing
+Writes output/conditional_routing_result.json (git-ignored).
 """
 
 import asyncio
-import logging
+import os
 import sys
 from pathlib import Path
-from typing import List
 
-sys.path.insert(0, str(Path(__file__).parent.parent.parent))
+from dotenv import load_dotenv
 
-from contentflow.models import Content, ContentIdentifier
-from contentflow.pipeline import PipelineExecutor, PipelineResult
+sys.path.insert(0, str(Path(__file__).parent.parent))
 
-CONFIG_PATH = Path(__file__).parent / "conditional_config.yaml"
+from sample_utils import ASSETS_DIR, SAMPLES_DIR, local_items, save_result  # noqa: E402
 
+from contentflow.pipeline import PipelineExecutor  # noqa: E402
 
-def create_tickets() -> List[Content]:
-    """Support tickets with the fields the routing conditions look at."""
-    tickets = [
-        ("T-100", "billing", "high", "Invoice charged twice"),
-        ("T-101", "billing", "low", "Update the invoice address"),
-        ("T-102", "technical", "high", "Service outage in one region"),
-        ("T-103", "technical", "low", "Dashboard loads slowly"),
-        ("T-104", "account", "low", "Reset my password"),
-        ("T-105", "account", "high", "Account locked, cannot sign in"),
-    ]
-    return [
-        Content(
-            id=ContentIdentifier(canonical_id=ticket_id, unique_id=ticket_id),
-            data={"category": category, "priority": priority, "subject": subject},
-        )
-        for ticket_id, category, priority, subject in tickets
-    ]
+SAMPLE_DIR = Path(__file__).parent
+load_dotenv(SAMPLES_DIR / ".env")
 
 
-async def route_tickets(pipeline_name: str, tickets: List[Content]) -> PipelineResult:
-    """Run a pipeline of the sample configuration on the tickets."""
-    async with PipelineExecutor.from_config_file(
-        config_path=CONFIG_PATH,
-        pipeline_name=pipeline_name,
-    ) as executor:
-        return await executor.execute(tickets)
+async def main() -> bool:
+    if not os.getenv("AZURE_OPENAI_ENDPOINT"):
+        print("Set AZURE_OPENAI_ENDPOINT (environment or samples/.env) and run `az login` first.")
+        return False
+    async with PipelineExecutor.from_config_file(SAMPLE_DIR / "conditional_config.yaml") as pipeline:
+        result = await pipeline.execute(local_items(sorted(ASSETS_DIR.glob("*.pdf"))))
 
-
-def handled_by(ticket: Content) -> List[str]:
-    """The branch steps that processed a ticket (each one marks data.handled_by.<step id>)."""
-    return sorted(ticket.data.get("handled_by", {}))
-
-
-def print_routing(title: str, result: PipelineResult) -> None:
-    print(f"\n{title}")
-    print("-" * len(title))
-    print(f"  status: {result.status.value}")
-    if result.error:
-        print(f"  error: {result.error}")
-        return
-
-    for ticket in sorted(result.content, key=lambda t: t.id.canonical_id):
-        print(
-            f"  {ticket.id.canonical_id}  {ticket.data['category']:<9} {ticket.data['priority']:<5} "
-            f"-> {', '.join(handled_by(ticket)) or '(not routed)'}"
-        )
-
-    join_runs = sum(
-        1 for e in result.events if e.event_type == "executor_invoked" and e.executor_id == "collect"
-    )
-    print(f"  the join ('collect') ran {join_runs} time(s) and merged {len(result.content)} ticket(s)")
-
-
-async def main() -> None:
-    print("=" * 70)
-    print("Conditional Routing Example")
-    print("=" * 70)
-
-    first_match = await route_tickets("first_match_routing", create_tickets())
-    print_routing("First match (type: conditional), with a default target", first_match)
-
-    every_match = await route_tickets("every_match_routing", create_tickets())
-    print_routing(
-        "Every match (type: conditional_parallel), an unconditional target and a default",
-        every_match,
-    )
-
-    print("\n" + "=" * 70)
-    print("Done!")
-    print("=" * 70)
+    print(f"Status: {result.status.value} {result.error or ''}")
+    for item in result.content:
+        branch = next((log.executor_id for log in item.executor_logs
+                       if log.executor_id in ("invoice_fields", "contract_review", "summary_only")), None)
+        print(f"  {item.id.filename}: {item.data.get('classification')} -> {branch}")
+    print(f"Output: {save_result(result, SAMPLE_DIR, 'conditional_routing_result')}")
+    return result.status.value == "completed"
 
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.WARNING)
-    asyncio.run(main())
+    sys.exit(0 if asyncio.run(main()) else 1)

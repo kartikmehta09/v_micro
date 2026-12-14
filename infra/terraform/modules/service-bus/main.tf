@@ -1,54 +1,115 @@
+# Optional Service Bus connector: a namespace with an input and an output queue, Microsoft Entra ID only
+# (no shared access keys), and the data roles of the ContentFlow identity. In private mode public network access
+# is disabled; the root configuration adds the private endpoint and its DNS records with the other endpoints.
+
+variable "name" { type = string }
+variable "location" { type = string }
+variable "resource_group_name" { type = string }
+variable "tags" { type = map(string) }
+
+variable "sku" {
+  description = "Standard or Premium (private endpoints require Premium)"
+  type        = string
+  validation {
+    condition     = contains(["Standard", "Premium"], var.sku)
+    error_message = "sku must be Standard or Premium."
+  }
+}
+
+variable "premium_capacity" {
+  description = "Premium messaging units (ignored for Standard)"
+  type        = number
+  default     = 1
+  validation {
+    condition     = contains([1, 2, 4, 8, 16], var.premium_capacity)
+    error_message = "premium_capacity must be one of 1, 2, 4, 8, 16."
+  }
+}
+
+variable "public_network_access_enabled" { type = bool }
+
+variable "input_queue_name" { type = string }
+variable "output_queue_name" { type = string }
+
+variable "max_delivery_count" {
+  description = "Delivery attempts before a message is moved to the dead-letter queue"
+  type        = number
+  default     = 10
+}
+
+variable "lock_duration" {
+  description = "Message lock duration (ISO 8601)"
+  type        = string
+  default     = "PT1M"
+}
+
+variable "requires_duplicate_detection" {
+  description = "Create the queues with duplicate detection. The platform sets it only when a queue is created: changing it replaces (deletes and recreates) the queues and their messages."
+  type        = bool
+  default     = true
+}
+
+variable "duplicate_detection_history_time_window" {
+  description = "Duplicate detection window, an ISO 8601 duration from 20 seconds to 7 days in its normalized form (PT10M, PT30S, P1D)"
+  type        = string
+  default     = "PT10M"
+  validation {
+    # Total seconds of the days, hours, minutes and seconds components; any other text fails the match
+    condition = try(
+      anytrue([
+        for seconds in [
+          sum([
+            for index, unit in [86400, 3600, 60, 1] :
+            tonumber(coalesce(regex("^P(?:([0-9]+)D)?(?:T(?:([0-9]+)H)?(?:([0-9]+)M)?(?:([0-9]+)S)?)?$", var.duplicate_detection_history_time_window)[index], "0")) * unit
+          ])
+        ] : seconds >= 20 && seconds <= 604800
+      ]) && !endswith(var.duplicate_detection_history_time_window, "T"),
+      false
+    )
+    error_message = "duplicate_detection_history_time_window must be an ISO 8601 duration from 20 seconds to 7 days, for example PT10M."
+  }
+}
+
+variable "data_role_principal_ids" {
+  description = "Principals granted Azure Service Bus Data Sender and Data Receiver, keyed by a static name"
+  type        = map(string)
+}
+
+variable "deployer_principal_id" {
+  description = "User or service principal running the deployment, granted send and receive for smoke tests (empty: none)"
+  type        = string
+  default     = ""
+}
+
 locals {
-  is_private = var.deployment_mode == "ailz-integrated"
-  sku        = coalesce(var.sku, local.is_private ? "Premium" : "Standard")
-  is_premium = local.sku == "Premium"
-
+  is_premium = var.sku == "Premium"
   data_roles = ["Azure Service Bus Data Sender", "Azure Service Bus Data Receiver"]
-
-  # Keys are built from list positions and role names so they are known at plan time.
-  # Reordering data_role_principal_ids changes the keys and recreates the assignments.
-  identity_role_assignments = {
-    for pair in setproduct(range(length(var.data_role_principal_ids)), local.data_roles) :
-    "${pair[0]}-${pair[1]}" => {
-      principal_id   = var.data_role_principal_ids[pair[0]]
-      role           = pair[1]
-      principal_type = "ServicePrincipal"
+  role_assignments = merge(
+    {
+      for pair in setproduct(keys(var.data_role_principal_ids), local.data_roles) :
+      "${pair[0]}-${pair[1]}" => { principal_id = var.data_role_principal_ids[pair[0]], role = pair[1], principal_type = "ServicePrincipal" }
+    },
+    # The deployer can be a user or a service principal, so no principal type is set
+    var.deployer_principal_id == "" ? {} : {
+      for role in local.data_roles : "deployer-${role}" => { principal_id = var.deployer_principal_id, role = role, principal_type = null }
     }
-  }
-
-  # The deployer can be a user or a service principal, so no principal type is set.
-  deployer_role_assignments = var.deployer_principal_id == null ? {} : {
-    for role in local.data_roles :
-    "deployer-${role}" => {
-      principal_id   = var.deployer_principal_id
-      role           = role
-      principal_type = null
-    }
-  }
-
-  role_assignments = merge(local.identity_role_assignments, local.deployer_role_assignments)
+  )
 }
 
 resource "azurerm_servicebus_namespace" "this" {
-  name                = var.name
-  location            = var.location
-  resource_group_name = var.resource_group_name
-  sku                 = local.sku
-  tags                = var.tags
-
-  # Entra ID only: no shared access keys
-  local_auth_enabled  = false
-  minimum_tls_version = "1.2"
-
-  public_network_access_enabled = !local.is_private
-
-  # Premium-only settings; 0 / null for Standard
-  capacity                     = local.is_premium ? var.premium_capacity : 0
-  premium_messaging_partitions = local.is_premium ? 1 : 0
+  name                          = var.name
+  location                      = var.location
+  resource_group_name           = var.resource_group_name
+  sku                           = var.sku
+  capacity                      = local.is_premium ? var.premium_capacity : 0
+  premium_messaging_partitions  = local.is_premium ? 1 : 0
+  local_auth_enabled            = false
+  minimum_tls_version           = "1.2"
+  public_network_access_enabled = var.public_network_access_enabled
+  tags                          = var.tags
 
   dynamic "network_rule_set" {
-    for_each = local.is_private ? [1] : []
-
+    for_each = var.public_network_access_enabled ? [] : [1]
     content {
       default_action                = "Deny"
       public_network_access_enabled = false
@@ -58,73 +119,39 @@ resource "azurerm_servicebus_namespace" "this" {
 
   lifecycle {
     precondition {
-      condition     = !local.is_private || try(length(var.private_endpoint_subnet_id) > 0, false)
-      error_message = "private_endpoint_subnet_id is required when deployment_mode is 'ailz-integrated'."
-    }
-
-    precondition {
-      condition     = !local.is_private || try(length(var.private_dns_zone_id) > 0, false)
-      error_message = "private_dns_zone_id (privatelink.servicebus.windows.net) is required when deployment_mode is 'ailz-integrated'."
-    }
-
-    precondition {
-      condition     = !local.is_private || local.is_premium
-      error_message = "The Premium SKU is required in 'ailz-integrated' mode because private endpoints are not available on Standard."
+      condition     = var.public_network_access_enabled || local.is_premium
+      error_message = "Private mode needs the Premium SKU (private endpoints are not available on Standard): set SERVICE_BUS_SKU to Premium or leave it empty."
     }
   }
 }
 
-resource "azurerm_servicebus_queue" "input" {
-  name                                 = var.input_queue_name
+resource "azurerm_servicebus_queue" "this" {
+  for_each                             = { input = var.input_queue_name, output = var.output_queue_name }
+  name                                 = each.value
   namespace_id                         = azurerm_servicebus_namespace.this.id
   max_delivery_count                   = var.max_delivery_count
   lock_duration                        = var.lock_duration
   dead_lettering_on_message_expiration = true
-
-  # Duplicate detection is set only when the queue is created: changing it replaces the queue.
-  # The window stays null (provider default PT10M) while detection is turned off, so that plan shows no change.
-  requires_duplicate_detection            = var.requires_duplicate_detection
-  duplicate_detection_history_time_window = var.requires_duplicate_detection ? var.duplicate_detection_history_time_window : null
-}
-
-resource "azurerm_servicebus_queue" "output" {
-  name                                 = var.output_queue_name
-  namespace_id                         = azurerm_servicebus_namespace.this.id
-  max_delivery_count                   = var.max_delivery_count
-  lock_duration                        = var.lock_duration
-  dead_lettering_on_message_expiration = true
-
+  # Set only when the queue is created; the window stays null (provider default) while detection is off
   requires_duplicate_detection            = var.requires_duplicate_detection
   duplicate_detection_history_time_window = var.requires_duplicate_detection ? var.duplicate_detection_history_time_window : null
 }
 
 resource "azurerm_role_assignment" "data" {
-  for_each = local.role_assignments
-
+  for_each             = local.role_assignments
   scope                = azurerm_servicebus_namespace.this.id
   role_definition_name = each.value.role
   principal_id         = each.value.principal_id
   principal_type       = each.value.principal_type
 }
 
-resource "azurerm_private_endpoint" "this" {
-  count = local.is_private ? 1 : 0
+output "id" { value = azurerm_servicebus_namespace.this.id }
+output "name" { value = azurerm_servicebus_namespace.this.name }
 
-  name                = "${var.name}-pe"
-  location            = var.location
-  resource_group_name = var.resource_group_name
-  subnet_id           = var.private_endpoint_subnet_id
-  tags                = var.tags
-
-  private_service_connection {
-    name                           = "${var.name}-plsc"
-    private_connection_resource_id = azurerm_servicebus_namespace.this.id
-    subresource_names              = ["namespace"]
-    is_manual_connection           = false
-  }
-
-  private_dns_zone_group {
-    name                 = "default"
-    private_dns_zone_ids = [var.private_dns_zone_id]
-  }
+output "fully_qualified_namespace" {
+  description = "Host name of the namespace, for example <name>.servicebus.windows.net"
+  value       = trimsuffix(trimprefix(azurerm_servicebus_namespace.this.endpoint, "https://"), ":443/")
 }
+
+output "input_queue_name" { value = azurerm_servicebus_queue.this["input"].name }
+output "output_queue_name" { value = azurerm_servicebus_queue.this["output"].name }

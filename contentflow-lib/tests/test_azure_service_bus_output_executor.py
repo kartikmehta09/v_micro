@@ -43,10 +43,10 @@ def _body_json(message):
 
 
 # ---------------------------------------------------------------------------
-# AC-08: message construction
+# Message construction
 # ---------------------------------------------------------------------------
 
-async def test_ac08_json_message():
+async def test_json_message():
     """The default format sends the whole content item as JSON with a deterministic message ID."""
     executor = _make_executor()
     content = _make_content({"text": "hello"})
@@ -63,7 +63,7 @@ async def test_ac08_json_message():
     assert result is content
 
 
-async def test_ac08_cloudevents_message():
+async def test_cloudevents_message():
     """The cloudevents format wraps the body in a structured CloudEvents envelope."""
     executor = _make_executor(
         message_format="cloudevents",
@@ -91,7 +91,7 @@ async def test_ac08_cloudevents_message():
         _make_executor(message_format="xml")
 
 
-async def test_ac08_message_properties_and_summary():
+async def test_message_properties_and_summary():
     """Templates, correlation ID, application properties and TTL are applied; the summary records the send."""
     executor = _make_executor(
         content_field="result",
@@ -123,10 +123,10 @@ async def test_ac08_message_properties_and_summary():
 
 
 # ---------------------------------------------------------------------------
-# AC-09: send errors
+# Send errors
 # ---------------------------------------------------------------------------
 
-async def test_ac09_send_error_recorded_and_raised():
+async def test_send_error_recorded_and_raised():
     """A send failure is recorded in the summary and re-raised to the caller."""
     executor = _make_executor()
     executor.connector.send_message = AsyncMock(side_effect=RuntimeError("boom"))
@@ -142,7 +142,7 @@ async def test_ac09_send_error_recorded_and_raised():
     assert summary["message_id"] == "doc-1-sb_out"
 
 
-async def test_ac08_connector_released_after_run():
+async def test_connector_released_after_run():
     """The connector is released after each process_input call and re-initializes on the next."""
 
     class FakeConnector:

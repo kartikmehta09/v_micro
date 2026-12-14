@@ -11,7 +11,7 @@ executor_catalog:
     class_name: AzureBlobInputDiscoveryExecutor
     tags: [input, discovery, azure, blob, storage, source]
     category: "input"
-    version: "1.0"
+    version: "1.2"
     
     # Settings schema for validation and UI generation
     settings_schema:
@@ -28,7 +28,7 @@ executor_catalog:
         type: string
         title: "Condition"
         description: "Condition to evaluate for each content item to determine if it should be processed"
-        placeholder: "Enter condition - example: metadata['type'] == \"invoice\""
+        placeholder: "Enter condition - example: id.filename ends_with '.pdf'"
         required: false
         default: null
         ui_component: "textarea"
@@ -113,9 +113,9 @@ executor_catalog:
         ui_component: "input"
 
       file_extensions:
-        type: string
+        type: array
         title: "File Extensions"
-        description: "File extensions to include as a comma-separated list (e.g., '.pdf,.docx,.txt'). Empty means all files."
+        description: "File extensions to include, as a list or comma-separated text (e.g., '.pdf,.docx,.txt'); case-insensitive, spaces ignored. Empty means all files."
         placeholder: ".pdf,.docx,.txt"
         required: false
         default: null
@@ -133,7 +133,7 @@ executor_catalog:
       max_results:
         type: integer
         title: "Max Results"
-        description: "Maximum number of blobs to return (0 = unlimited)"
+        description: "Maximum number of blobs to return after filtering and sorting (0 = unlimited)"
         required: false
         default: 0
         min: 0
@@ -159,7 +159,7 @@ executor_catalog:
       sort_by:
         type: string
         title: "Sort By"
-        description: "Sort results by field"
+        description: "Sort results by field across the whole listing. 'name' ascending streams batches as the listing arrives; other orders list the whole prefix before the first batch."
         required: false
         default: "name"
         options: ["name", "last_modified", "size"]
@@ -194,9 +194,9 @@ executor_catalog:
       polling_interval_seconds:
         type: integer
         title: "Polling Interval (seconds)"
-        description: "Seconds between polling for new blobs"
+        description: "Seconds between vault crawls for new blobs. When not set, the worker uses its DEFAULT_POLLING_INTERVAL_SECONDS setting (60 seconds in a ContentFlow deployment)."
         required: false
-        default: 300 # default 5 minutes
+        default: null
         min: 1 # min 1 second
         max: 86400 # max 1 day
         ui_component: "number"
@@ -234,7 +234,7 @@ executor_catalog:
     class_name: AzureServiceBusInputExecutor
     tags: [input, messaging, azure, service-bus, queue, topic, source]
     category: "input"
-    version: "1.1"
+    version: "1.0"
 
     # Settings schema for validation and UI generation
     settings_schema:
@@ -438,11 +438,38 @@ executor_catalog:
         default: null
         ui_component: "json"
 
+      idempotency_key_fields:
+        type: array
+        title: "Idempotency Key Fields"
+        description: "Dot paths into the JSON message body whose values identify the event, as a list or comma-separated text (for example event.id, event.last_modified). Each key is processed once per pipeline: a later message with the same key is completed as a duplicate and starts no execution. Leave empty to use the message ID. A message that lacks one of the fields fails the content checks."
+        placeholder: "event.id, event.last_modified"
+        required: false
+        default: null
+        ui_component: "input"
+
+      idempotency_lease_seconds:
+        type: integer
+        title: "Idempotency Lease (seconds)"
+        description: "How long a claimed key blocks other messages with the same key while its run is in progress. After the lease, a run that never finished (for example a stopped worker) no longer blocks them. Keep it longer than the queue wait plus the run time."
+        required: false
+        default: 3600
+        min: 1
+        ui_component: "number"
+
+      idempotency_retention_seconds:
+        type: integer
+        title: "Idempotency Retention (seconds)"
+        description: "How long a completed key is remembered, so that later messages with the same key are treated as duplicates. Default: 7 days."
+        required: false
+        default: 604800
+        min: 1
+        ui_component: "number"
+
     # UI metadata
     ui_metadata:
       icon: "service-bus-input"
       description_short: "Trigger pipelines from Service Bus"
-      description_long: "Receives messages from an Azure Service Bus queue or topic subscription in peek-lock mode and starts a pipeline execution for each batch. Messages are settled safely: completed after the task is queued, abandoned on failure, and dead-lettered when invalid. Supports managed identity authentication and claim-check payloads stored in Blob Storage."
+      description_long: "Receives messages from an Azure Service Bus queue or topic subscription in peek-lock mode and starts a pipeline execution for each batch. Messages are settled safely: completed after the task is queued, abandoned on failure, and dead-lettered when invalid. Each message (or each business key) is processed once per pipeline. Supports managed identity authentication and claim-check payloads stored in Blob Storage."
 
   ########################################################
   # Azure Blob Content Retriever
@@ -453,7 +480,7 @@ executor_catalog:
     class_name: AzureBlobContentRetrieverExecutor
     tags: [input, retrieval, azure, blob, storage]
     category: "input"
-    version: "1.0"
+    version: "1.1"
     
     # Settings schema for validation and UI generation
     settings_schema:
@@ -470,7 +497,7 @@ executor_catalog:
         type: string
         title: "Condition"
         description: "Condition to evaluate for each content item to determine if it should be processed"
-        placeholder: "Enter condition - example: file_type == \"pdf\""
+        placeholder: "Enter condition - example: id.filename ends_with '.pdf'"
         required: false
         default: null
         ui_component: "textarea"
@@ -511,10 +538,18 @@ executor_catalog:
       temp_folder:
         type: string
         title: "Temporary Folder"
-        description: "Path to temporary folder for downloaded content"
+        description: "Folder for downloaded content. Default: <system temp dir>/contentflow (/tmp/contentflow in the containers). Files get unique names and are deleted when the pipeline run ends unless Cleanup Temp Files is off."
         required: false
-        default: "./tmp/contentflow"
+        default: null
         ui_component: "input"
+
+      cleanup_temp_files:
+        type: boolean
+        title: "Cleanup Temp Files"
+        description: "Delete the downloaded temporary files when the pipeline run ends"
+        required: false
+        default: true
+        ui_component: "checkbox"
 
       max_concurrent:
         type: integer
@@ -559,7 +594,7 @@ executor_catalog:
     class_name: ContentRetrieverExecutor
     tags: [input, retrieval, azure, blob, storage]
     category: "input"
-    version: "1.0"
+    version: "1.1"
     
     # Settings schema for validation and UI generation
     settings_schema:
@@ -576,7 +611,7 @@ executor_catalog:
         type: string
         title: "Condition"
         description: "Condition to evaluate for each content item to determine if it should be processed"
-        placeholder: "Enter condition - example: metadata.file_size > 1000"
+        placeholder: "Enter condition - example: id.metadata.size > 1000"
         required: false
         default: null
         ui_component: "textarea"
@@ -617,10 +652,18 @@ executor_catalog:
       temp_folder:
         type: string
         title: "Temporary Folder"
-        description: "Path to temporary folder for downloaded content"
+        description: "Folder for downloaded content. Default: <system temp dir>/contentflow (/tmp/contentflow in the containers). Files get unique names and are deleted when the pipeline run ends unless Cleanup Temp Files is off."
         required: false
-        default: "./tmp/contentflow"
+        default: null
         ui_component: "input"
+
+      cleanup_temp_files:
+        type: boolean
+        title: "Cleanup Temp Files"
+        description: "Delete the downloaded temporary files when the pipeline run ends"
+        required: false
+        default: true
+        ui_component: "checkbox"
 
       blob_storage_account:
         type: string
@@ -700,7 +743,7 @@ executor_catalog:
     class_name: AzureDocumentIntelligenceExtractorExecutor
     tags: [extraction, ocr, azure, document-intelligence, analysis]
     category: "extract"
-    version: "1.0"
+    version: "1.1"
     
     # Settings schema
     settings_schema:
@@ -820,10 +863,10 @@ executor_catalog:
         default: null
         ui_component: "input"
 
-      doc_intel_features: 
-        type: string
+      doc_intel_features:
+        type: array
         title: "Azure Document Intelligence Features"
-        description: "Comma separated list of additional Document Intelligence Features to extract"
+        description: "Additional Document Intelligence features to extract (e.g. ocrHighResolution, formulas), as a list or comma-separated text"
         required: false
         default: null
         ui_component: "input"
@@ -914,7 +957,7 @@ executor_catalog:
     class_name: AzureContentUnderstandingExtractorExecutor
     tags: [extraction, ai, azure, content-understanding, rag, analysis, fields]
     category: "extract"
-    version: "1.0"
+    version: "1.3"
     
     # Settings schema
     settings_schema:
@@ -1003,19 +1046,19 @@ executor_catalog:
       content_understanding_endpoint:
         type: string
         title: "Azure Content Understanding Endpoint"
-        description: "Azure Content Understanding service endpoint"
-        placeholder: "https://<foundry-resource>.services.ai.azure.com/"
-        required: true
-        default: "https://<foundry-resource>.services.ai.azure.com/"
+        description: "Content Understanding (Foundry) endpoint, e.g. https://<foundry-resource>.services.ai.azure.com/. Leave empty to use the deployment's default endpoint (AZURE_CONTENT_UNDERSTANDING_ENDPOINT)."
+        placeholder: "${AZURE_CONTENT_UNDERSTANDING_ENDPOINT}"
+        required: false
+        default: null
         ui_component: "input"
 
       content_understanding_credential_type:
         type: string
         title: "Azure Content Understanding Credential Type"
-        description: "Credential type. Valid values: 'default_azure_credential', 'subscription_key'"
+        description: "Credential type. Valid values: 'default_azure_credential' (managed identity, recommended) or 'azure_key_credential' (subscription key; 'subscription_key' is accepted as an alias)"
         required: false
         default: "default_azure_credential"
-        options: ["default_azure_credential", "subscription_key"]
+        options: ["default_azure_credential", "azure_key_credential", "subscription_key"]
         ui_component: "select"
 
       content_understanding_subscription_key:
@@ -1037,9 +1080,9 @@ executor_catalog:
       content_understanding_timeout:
         type: integer
         title: "Timeout (seconds)"
-        description: "Timeout in seconds for service calls"
+        description: "Timeout in seconds for one analysis (submission and polling)"
         required: false
-        default: 60
+        default: 180
         ui_component: "number"
 
       content_understanding_polling_interval:
@@ -1069,11 +1112,19 @@ executor_catalog:
       content_understanding_model_mappings:
         type: string
         title: "Default Model Deployments"
-        description: "Mapping of model names to deployment IDs in JSON format, example: '{\"gpt-4.1\":\"gpt_4.1_deployment_name\",\"gpt-4.1-mini\":\"gpt_4.1_mini_deployment_name\",\"text-embedding-3-large\":\"text_embedding_3_large_deployment_name\"}'"
-        placeholder: '{"model_name":"deployment_id"}'
-        required: true
-        default: "{\"gpt-4.1\":\"gpt-4.1\",\"gpt-4.1-mini\":\"gpt-4.1-mini\",\"text-embedding-3-large\":\"text-embedding-3-large\"}"
+        description: "Optional JSON object mapping model names or prebuilt analyzer aliases to deployment names, merged over the deployment defaults. Defaults map gpt-5.2 (completion) and text-embedding-3-large (embedding), and the prebuilt-analyzer-completion, prebuilt-analyzer-completion-mini and prebuilt-analyzer-embedding aliases (configurable per deployment via AZURE_CONTENT_UNDERSTANDING_* settings). Mappings to retired models are ignored."
+        placeholder: '{"gpt-5.2":"gpt-5.2","text-embedding-3-large":"text-embedding-3-large"}'
+        required: false
+        default: null
         ui_component: "input"
+
+      update_resource_defaults:
+        type: boolean
+        title: "Update Resource Defaults"
+        description: "Write the model deployment mappings as the Content Understanding resource's defaults (affects every user of the resource). When off (default), the mappings are sent with each analysis request and the resource is not changed."
+        required: false
+        default: false
+        ui_component: "checkbox"
       
       max_concurrent:
         type: integer
@@ -1621,7 +1672,7 @@ executor_catalog:
     class_name: RecursiveTextChunkerExecutor
     tags: [chunking, rag, recursive, semantic-search, splitting, transform]
     category: "transform"
-    version: "1.0"
+    version: "1.1"
     
     # Settings schema
     settings_schema:
@@ -1696,11 +1747,11 @@ executor_catalog:
         ui_component: "number"
 
       separators:
-        type: string
+        type: array
         title: "Separator Hierarchy"
-        description: "List of separators to try in order as a comma separated list (e.g., '\\n\\n,\\n,.')"
+        description: "Separators to try in order, as a list or comma-separated text with escapes (e.g., '\\n\\n,\\n,. , ,' — \\n newline, \\t tab, \\, a literal comma; a trailing empty item splits by character)"
         required: false
-        default: "\n\n,\n,."
+        default: "\\n\\n,\\n,. , ,"
         ui_component: "input"
 
       length_function:
@@ -2017,7 +2068,7 @@ executor_catalog:
     class_name: TableRowSplitterExecutor
     tags: [splitting, table, rows, batch, parallel]
     category: "transform"
-    version: "1.0"
+    version: "1.2"
     
     # Settings schema
     settings_schema:
@@ -2058,7 +2109,7 @@ executor_catalog:
       table_field:
         type: string
         title: "Table Field"
-        description: "Field in data containing the table (supports nested paths like 'word_output.tables')"
+        description: "Field in data containing the table (dot path; numeric segments index into lists, e.g. 'excel_output.tables.1.data'). Items without this field pass through unchanged with a 'skipped' log entry."
         required: false
         default: "table"
         ui_component: "input"
@@ -2138,9 +2189,9 @@ executor_catalog:
         ui_component: "checkbox"
 
       parent_data_fields:
-        type: string
+        type: array
         title: "Parent Data Fields"
-        description: "Specific parent fields to copy (if preserve_parent_data is true) as a comma separated list"
+        description: "Specific parent fields to copy (if preserve_parent_data is true), as a list or comma-separated text"
         required: false
         default: null
         ui_component: "input"
@@ -2203,7 +2254,7 @@ executor_catalog:
     class_name: AzureOpenAIAgentExecutor
     tags: [ai, agent, llm, azure-openai, agent-framework]
     category: "analyse"
-    version: "1.0"
+    version: "1.2"
     
     # Settings schema
     settings_schema:
@@ -2252,16 +2303,18 @@ executor_catalog:
       endpoint:
         type: string
         title: "Azure OpenAI Endpoint"
-        description: "Azure OpenAI service endpoint URL"
-        required: true
+        description: "Azure OpenAI service endpoint URL. Leave empty to use the deployment's default endpoint (AZURE_OPENAI_ENDPOINT)."
+        placeholder: "${AZURE_OPENAI_ENDPOINT}"
+        required: false
         default: null
         ui_component: "input"
 
       deployment_name:
         type: string
         title: "Model Deployment Name"
-        description: "Azure OpenAI model deployment name"
-        required: true
+        description: "Azure OpenAI model deployment name. Leave empty to use the deployment's default model (AZURE_OPENAI_DEPLOYMENT_NAME, or gpt-6.1-sol if unset). Retired models fall back to the default."
+        placeholder: "gpt-6.1-sol"
+        required: false
         default: null
         ui_component: "input"
 
@@ -2309,7 +2362,7 @@ executor_catalog:
       temperature:
         type: number
         title: "Temperature"
-        description: "Sampling temperature (0.0 to 2.0)"
+        description: "Sampling temperature (0.0 to 2.0). Leave empty to use the model default. Not supported by reasoning models (e.g. gpt-6.x); dropped automatically if the model rejects it."
         required: false
         default: null
         min: 0.0
@@ -2320,9 +2373,9 @@ executor_catalog:
       max_tokens:
         type: integer
         title: "Max Tokens"
-        description: "Maximum tokens in response"
+        description: "Maximum tokens in response. Leave empty to use the model default. Reasoning models count reasoning tokens toward this limit."
         required: false
-        default: 400
+        default: null
         min: 16
         ui_component: "number"
 
@@ -2408,7 +2461,7 @@ executor_catalog:
     class_name: FoundryAgentExecutor
     tags: [ai, agent, foundry, llm, structured-output]
     category: "analyse"
-    version: "1.1"
+    version: "1.0"
 
     # Settings schema
     settings_schema:
@@ -2612,7 +2665,7 @@ executor_catalog:
     class_name: AzureOpenAIEmbeddingsExecutor
     tags: [ai, embeddings, vector, azure-openai, semantic-search]
     category: "analyse"
-    version: "1.0"
+    version: "1.1"
     
     # Settings schema
     settings_schema:
@@ -2716,6 +2769,37 @@ executor_catalog:
         min: 1
         ui_component: "number"
 
+      max_retries:
+        type: integer
+        title: "Max Retries"
+        description: "Retries on throttling (HTTP 429), server errors (5xx) and connection errors"
+        required: false
+        default: 3
+        min: 0
+        max: 10
+        increment: 1
+        ui_component: "number"
+
+      retry_backoff_seconds:
+        type: number
+        title: "Retry Backoff Seconds"
+        description: "Delay before the first retry; a Retry-After header from the service takes precedence. Delays are capped at 60 seconds."
+        required: false
+        default: 1
+        min: 0
+        increment: 0.5
+        ui_component: "number"
+
+      retry_backoff_factor:
+        type: number
+        title: "Retry Backoff Factor"
+        description: "Multiplier applied to the delay for each further retry"
+        required: false
+        default: 2.0
+        min: 1.0
+        increment: 0.1
+        ui_component: "number"
+
       max_concurrent:
         type: integer
         title: "Max Concurrent Parallel Executions"
@@ -2759,7 +2843,7 @@ executor_catalog:
     class_name: SummarizationExecutor
     tags: [ai, summarization, nlp, azure-openai, agent-framework]
     category: "analyse"
-    version: "1.0"
+    version: "1.2"
     
     settings_schema:
       # common settings
@@ -2833,16 +2917,18 @@ executor_catalog:
       endpoint:
         type: string
         title: "Azure OpenAI Endpoint"
-        description: "Azure OpenAI service endpoint URL"
-        required: true
-        default: https://<foundry-resource>.openai.azure.com/openai/v1/
+        description: "Azure OpenAI service endpoint URL. Leave empty to use the deployment's default endpoint (AZURE_OPENAI_ENDPOINT)."
+        placeholder: "${AZURE_OPENAI_ENDPOINT}"
+        required: false
+        default: null
         ui_component: "input"
 
       deployment_name:
         type: string
         title: "Model Deployment Name"
-        description: "Azure OpenAI model deployment name"
-        required: true
+        description: "Azure OpenAI model deployment name. Leave empty to use the deployment's default model (AZURE_OPENAI_DEPLOYMENT_NAME, or gpt-6.1-sol if unset). Retired models fall back to the default."
+        placeholder: "gpt-6.1-sol"
+        required: false
         default: null
         ui_component: "input"
 
@@ -2890,9 +2976,9 @@ executor_catalog:
       temperature:
         type: number
         title: "Temperature"
-        description: "Sampling temperature (0.0 to 2.0)"
+        description: "Sampling temperature (0.0 to 2.0). Leave empty to use the model default. Not supported by reasoning models (e.g. gpt-6.x); dropped automatically if the model rejects it."
         required: false
-        default: 0.3
+        default: null
         min: 0.0
         max: 2.0
         increment: 0.1
@@ -2901,9 +2987,9 @@ executor_catalog:
       max_tokens:
         type: integer
         title: "Max Tokens"
-        description: "Maximum tokens in response"
+        description: "Maximum tokens in response. Leave empty to use the model default. Reasoning models count reasoning tokens toward this limit."
         required: false
-        default: 500
+        default: null
         min: 16
         ui_component: "number"
 
@@ -2970,7 +3056,7 @@ executor_catalog:
     class_name: EntityExtractionExecutor
     tags: [ai, ner, entity-extraction, nlp, azure-openai]
     category: "analyse"
-    version: "1.0"
+    version: "1.3"
     
     settings_schema:
       # common settings
@@ -3008,9 +3094,9 @@ executor_catalog:
 
       # executor-specific settings
       entity_types:
-        type: string
+        type: array
         title: "Entity Types"
-        description: "Types of entities to extract as a comma separated list"
+        description: "Types of entities to extract, as a list or comma-separated text"
         required: false
         default: "person,organization,location,date,money,email,phone,url,product,event,quantity,skill,ip-address"
         ui_component: "multiselect"
@@ -3033,9 +3119,9 @@ executor_catalog:
         ui_component: "checkbox"
 
       custom_entities:
-        type: string
+        type: array
         title: "Custom Entity Types"
-        description: "Additional custom entity types to extract as a comma separated list"
+        description: "Additional custom entity types to extract, as a list or comma-separated text"
         required: false
         default: null
         ui_component: "input"
@@ -3043,17 +3129,19 @@ executor_catalog:
       endpoint:
         type: string
         title: "Azure OpenAI Endpoint"
-        description: "Azure OpenAI service endpoint URL"
-        required: true
-        default: "https://<foundry-resource>.openai.azure.com/openai/v1/"
+        description: "Azure OpenAI service endpoint URL. Leave empty to use the deployment's default endpoint (AZURE_OPENAI_ENDPOINT)."
+        placeholder: "${AZURE_OPENAI_ENDPOINT}"
+        required: false
+        default: null
         ui_component: "input"
 
       deployment_name:
         type: string
         title: "Model Deployment Name"
-        description: "Azure OpenAI model deployment name"
-        required: true
-        default: "gpt-4.1-mini"
+        description: "Azure OpenAI model deployment name. Leave empty to use the deployment's default model (AZURE_OPENAI_DEPLOYMENT_NAME, or gpt-6.1-sol if unset). Retired models fall back to the default."
+        placeholder: "gpt-6.1-sol"
+        required: false
+        default: null
         ui_component: "input"
 
       credential_type:
@@ -3100,9 +3188,9 @@ executor_catalog:
       temperature:
         type: number
         title: "Temperature"
-        description: "Sampling temperature (0.0 to 2.0)"
+        description: "Sampling temperature (0.0 to 2.0). Leave empty to use the model default. Not supported by reasoning models (e.g. gpt-6.x); dropped automatically if the model rejects it."
         required: false
-        default: 0.1
+        default: null
         min: 0.0
         max: 2.0
         increment: 0.1
@@ -3111,9 +3199,9 @@ executor_catalog:
       max_tokens:
         type: integer
         title: "Max Tokens"
-        description: "Maximum tokens in response"
+        description: "Maximum tokens in response. Leave empty to use the model default. Reasoning models count reasoning tokens toward this limit."
         required: false
-        default: 600
+        default: null
         min: 16
         ui_component: "number"
 
@@ -3180,7 +3268,7 @@ executor_catalog:
     class_name: SentimentAnalysisExecutor
     tags: [ai, sentiment, nlp, azure-openai, emotion-detection]
     category: "analyse"
-    version: "1.0"
+    version: "1.2"
     
     settings_schema:
       # common settings
@@ -3262,16 +3350,18 @@ executor_catalog:
       endpoint:
         type: string
         title: "Azure OpenAI Endpoint"
-        description: "Azure OpenAI service endpoint URL"
-        required: true
+        description: "Azure OpenAI service endpoint URL. Leave empty to use the deployment's default endpoint (AZURE_OPENAI_ENDPOINT)."
+        placeholder: "${AZURE_OPENAI_ENDPOINT}"
+        required: false
         default: null
         ui_component: "input"
 
       deployment_name:
         type: string
         title: "Model Deployment Name"
-        description: "Azure OpenAI model deployment name"
-        required: true
+        description: "Azure OpenAI model deployment name. Leave empty to use the deployment's default model (AZURE_OPENAI_DEPLOYMENT_NAME, or gpt-6.1-sol if unset). Retired models fall back to the default."
+        placeholder: "gpt-6.1-sol"
+        required: false
         default: null
         ui_component: "input"
 
@@ -3319,9 +3409,9 @@ executor_catalog:
       temperature:
         type: number
         title: "Temperature"
-        description: "Sampling temperature (0.0 to 2.0)"
+        description: "Sampling temperature (0.0 to 2.0). Leave empty to use the model default. Not supported by reasoning models (e.g. gpt-6.x); dropped automatically if the model rejects it."
         required: false
-        default: 0.2
+        default: null
         min: 0.0
         max: 2.0
         increment: 0.1
@@ -3330,9 +3420,9 @@ executor_catalog:
       max_tokens:
         type: integer
         title: "Max Tokens"
-        description: "Maximum tokens in response"
+        description: "Maximum tokens in response. Leave empty to use the model default. Reasoning models count reasoning tokens toward this limit."
         required: false
-        default: 600
+        default: null
         min: 16
         ui_component: "number"
 
@@ -3399,7 +3489,7 @@ executor_catalog:
     class_name: ContentClassifierExecutor
     tags: [ai, classification, categorization, nlp, azure-openai]
     category: "analyse"
-    version: "1.0"
+    version: "1.2"
     
     settings_schema:
       # common settings
@@ -3489,16 +3579,18 @@ executor_catalog:
       endpoint:
         type: string
         title: "Azure OpenAI Endpoint"
-        description: "Azure OpenAI service endpoint URL"
-        required: true
+        description: "Azure OpenAI service endpoint URL. Leave empty to use the deployment's default endpoint (AZURE_OPENAI_ENDPOINT)."
+        placeholder: "${AZURE_OPENAI_ENDPOINT}"
+        required: false
         default: null
         ui_component: "input"
 
       deployment_name:
         type: string
         title: "Model Deployment Name"
-        description: "Azure OpenAI model deployment name"
-        required: true
+        description: "Azure OpenAI model deployment name. Leave empty to use the deployment's default model (AZURE_OPENAI_DEPLOYMENT_NAME, or gpt-6.1-sol if unset). Retired models fall back to the default."
+        placeholder: "gpt-6.1-sol"
+        required: false
         default: null
         ui_component: "input"
 
@@ -3546,9 +3638,9 @@ executor_catalog:
       temperature:
         type: number
         title: "Temperature"
-        description: "Sampling temperature (0.0 to 2.0)"
+        description: "Sampling temperature (0.0 to 2.0). Leave empty to use the model default. Not supported by reasoning models (e.g. gpt-6.x); dropped automatically if the model rejects it."
         required: false
-        default: 0.2
+        default: null
         min: 0.0
         max: 2.0
         increment: 0.1
@@ -3557,9 +3649,9 @@ executor_catalog:
       max_tokens:
         type: integer
         title: "Max Tokens"
-        description: "Maximum tokens in response"
+        description: "Maximum tokens in response. Leave empty to use the model default. Reasoning models count reasoning tokens toward this limit."
         required: false
-        default: 600
+        default: null
         min: 16
         ui_component: "number"
 
@@ -3626,7 +3718,7 @@ executor_catalog:
     class_name: PIIDetectorExecutor
     tags: [ai, pii, privacy, security, nlp, azure-openai]
     category: "analyse"
-    version: "1.0"
+    version: "1.3"
     
     settings_schema:
       # common settings
@@ -3664,9 +3756,9 @@ executor_catalog:
 
       # executor-specific settings
       pii_types:
-        type: string
+        type: array
         title: "PII Types"
-        description: "Types of PII to detect as a comma separated list"
+        description: "Types of PII to detect, as a list or comma-separated text (name, email, phone, ssn, credit_card, address, date_of_birth, passport, license, ip_address, bank_account)"
         required: false
         default: "name,email,phone,ssn,credit_card,address"
         ui_component: "multiselect"
@@ -3709,16 +3801,18 @@ executor_catalog:
       endpoint:
         type: string
         title: "Azure OpenAI Endpoint"
-        description: "Azure OpenAI service endpoint URL"
-        required: true
+        description: "Azure OpenAI service endpoint URL. Leave empty to use the deployment's default endpoint (AZURE_OPENAI_ENDPOINT)."
+        placeholder: "${AZURE_OPENAI_ENDPOINT}"
+        required: false
         default: null
         ui_component: "input"
 
       deployment_name:
         type: string
         title: "Model Deployment Name"
-        description: "Azure OpenAI model deployment name"
-        required: true
+        description: "Azure OpenAI model deployment name. Leave empty to use the deployment's default model (AZURE_OPENAI_DEPLOYMENT_NAME, or gpt-6.1-sol if unset). Retired models fall back to the default."
+        placeholder: "gpt-6.1-sol"
+        required: false
         default: null
         ui_component: "input"
 
@@ -3774,9 +3868,9 @@ executor_catalog:
       temperature:
         type: number
         title: "Temperature"
-        description: "Sampling temperature (0.0 to 2.0)"
+        description: "Sampling temperature (0.0 to 2.0). Leave empty to use the model default. Not supported by reasoning models (e.g. gpt-6.x); dropped automatically if the model rejects it."
         required: false
-        default: 0.2
+        default: null
         min: 0.0
         max: 2.0
         increment: 0.1
@@ -3785,9 +3879,9 @@ executor_catalog:
       max_tokens:
         type: integer
         title: "Max Tokens"
-        description: "Maximum tokens in response"
+        description: "Maximum tokens in response. Leave empty to use the model default. Reasoning models count reasoning tokens toward this limit."
         required: false
-        default: 400
+        default: null
         min: 16
         ui_component: "number"
 
@@ -3854,7 +3948,7 @@ executor_catalog:
     class_name: KeywordExtractorExecutor
     tags: [ai, keywords, nlp, information-extraction, azure-openai]
     category: "analyse"
-    version: "1.0"
+    version: "1.2"
     
     settings_schema:
       # common settings
@@ -3948,16 +4042,18 @@ executor_catalog:
       endpoint:
         type: string
         title: "Azure OpenAI Endpoint"
-        description: "Azure OpenAI service endpoint URL"
-        required: true
+        description: "Azure OpenAI service endpoint URL. Leave empty to use the deployment's default endpoint (AZURE_OPENAI_ENDPOINT)."
+        placeholder: "${AZURE_OPENAI_ENDPOINT}"
+        required: false
         default: null
         ui_component: "input"
 
       deployment_name:
         type: string
         title: "Model Deployment Name"
-        description: "Azure OpenAI model deployment name"
-        required: true
+        description: "Azure OpenAI model deployment name. Leave empty to use the deployment's default model (AZURE_OPENAI_DEPLOYMENT_NAME, or gpt-6.1-sol if unset). Retired models fall back to the default."
+        placeholder: "gpt-6.1-sol"
+        required: false
         default: null
         ui_component: "input"
 
@@ -4005,9 +4101,9 @@ executor_catalog:
       temperature:
         type: number
         title: "Temperature"
-        description: "Sampling temperature (0.0 to 2.0)"
+        description: "Sampling temperature (0.0 to 2.0). Leave empty to use the model default. Not supported by reasoning models (e.g. gpt-6.x); dropped automatically if the model rejects it."
         required: false
-        default: 0.2
+        default: null
         min: 0.0
         max: 2.0
         increment: 0.1
@@ -4016,9 +4112,9 @@ executor_catalog:
       max_tokens:
         type: integer
         title: "Max Tokens"
-        description: "Maximum tokens in response"
+        description: "Maximum tokens in response. Leave empty to use the model default. Reasoning models count reasoning tokens toward this limit."
         required: false
-        default: 600
+        default: null
         min: 16
         ui_component: "number"
 
@@ -4085,7 +4181,7 @@ executor_catalog:
     class_name: LanguageDetectorExecutor
     tags: [ai, language-detection, nlp, i18n, azure-openai]
     category: "analyse"
-    version: "1.0"
+    version: "1.2"
     
     settings_schema:
       # common settings
@@ -4176,16 +4272,18 @@ executor_catalog:
       endpoint:
         type: string
         title: "Azure OpenAI Endpoint"
-        description: "Azure OpenAI service endpoint URL"
-        required: true
+        description: "Azure OpenAI service endpoint URL. Leave empty to use the deployment's default endpoint (AZURE_OPENAI_ENDPOINT)."
+        placeholder: "${AZURE_OPENAI_ENDPOINT}"
+        required: false
         default: null
         ui_component: "input"
 
       deployment_name:
         type: string
         title: "Model Deployment Name"
-        description: "Azure OpenAI model deployment name"
-        required: true
+        description: "Azure OpenAI model deployment name. Leave empty to use the deployment's default model (AZURE_OPENAI_DEPLOYMENT_NAME, or gpt-6.1-sol if unset). Retired models fall back to the default."
+        placeholder: "gpt-6.1-sol"
+        required: false
         default: null
         ui_component: "input"
 
@@ -4233,9 +4331,9 @@ executor_catalog:
       temperature:
         type: number
         title: "Temperature"
-        description: "Sampling temperature (0.0 to 2.0)"
+        description: "Sampling temperature (0.0 to 2.0). Leave empty to use the model default. Not supported by reasoning models (e.g. gpt-6.x); dropped automatically if the model rejects it."
         required: false
-        default: 0.1
+        default: null
         min: 0.0
         max: 2.0
         increment: 0.1
@@ -4244,9 +4342,9 @@ executor_catalog:
       max_tokens:
         type: integer
         title: "Max Tokens"
-        description: "Maximum tokens in response"
+        description: "Maximum tokens in response. Leave empty to use the model default. Reasoning models count reasoning tokens toward this limit."
         required: false
-        default: 600
+        default: null
         min: 16
         ui_component: "number"
 
@@ -4313,7 +4411,7 @@ executor_catalog:
     class_name: TranslationExecutor
     tags: [ai, translation, i18n, localization, azure-openai]
     category: "analyse"
-    version: "1.0"
+    version: "1.2"
     
     settings_schema:
       # common settings
@@ -4410,16 +4508,18 @@ executor_catalog:
       endpoint:
         type: string
         title: "Azure OpenAI Endpoint"
-        description: "Azure OpenAI service endpoint URL"
-        required: true
+        description: "Azure OpenAI service endpoint URL. Leave empty to use the deployment's default endpoint (AZURE_OPENAI_ENDPOINT)."
+        placeholder: "${AZURE_OPENAI_ENDPOINT}"
+        required: false
         default: null
         ui_component: "input"
 
       deployment_name:
         type: string
         title: "Model Deployment Name"
-        description: "Azure OpenAI model deployment name"
-        required: true
+        description: "Azure OpenAI model deployment name. Leave empty to use the deployment's default model (AZURE_OPENAI_DEPLOYMENT_NAME, or gpt-6.1-sol if unset). Retired models fall back to the default."
+        placeholder: "gpt-6.1-sol"
+        required: false
         default: null
         ui_component: "input"
 
@@ -4467,9 +4567,9 @@ executor_catalog:
       temperature:
         type: number
         title: "Temperature"
-        description: "Sampling temperature (0.0 to 2.0)"
+        description: "Sampling temperature (0.0 to 2.0). Leave empty to use the model default. Not supported by reasoning models (e.g. gpt-6.x); dropped automatically if the model rejects it."
         required: false
-        default: 0.3
+        default: null
         min: 0.0
         max: 2.0
         increment: 0.1
@@ -4478,9 +4578,9 @@ executor_catalog:
       max_tokens:
         type: integer
         title: "Max Tokens"
-        description: "Maximum tokens in response"
+        description: "Maximum tokens in response. Leave empty to use the model default. Reasoning models count reasoning tokens toward this limit."
         required: false
-        default: 600
+        default: null
         min: 16
         ui_component: "number"
 
@@ -4597,7 +4697,7 @@ executor_catalog:
     class_name: AISearchIndexOutputExecutor
     tags: [indexing, search, azure, ai-search, output, rag]
     category: "output"
-    version: "1.0"
+    version: "1.1"
     
     # Settings schema
     settings_schema:
@@ -4696,15 +4796,15 @@ executor_catalog:
       content_to_index_mappings:
         type: object
         title: "Field to Index Mappings"
-        description: "JSON configuration for field mappings between source data and search index"
+        description: "Source field path -> index field name mappings, as a YAML mapping or JSON text (required). In chunks mode, chunk fields win over item fields."
         required: false
-        default: None
+        default: null
         ui_component: "textarea"
       
       index_action_type:
         type: string
         title: "Index Action Type"
-        description: "Azure Search action type for indexing"
+        description: "Azure AI Search index action for every document: upload (replace), merge (update existing documents only), mergeOrUpload, or delete (only the key field is used)"
         required: false
         default: "mergeOrUpload"
         options: ["upload", "merge", "mergeOrUpload", "delete"]
@@ -4792,7 +4892,7 @@ executor_catalog:
     class_name: AzureBlobOutputExecutor
     tags: [output, storage, azure, blob, archive, backup]
     category: "output"
-    version: "1.0"
+    version: "1.1"
 
     # Settings schema
     settings_schema:
@@ -4888,9 +4988,9 @@ executor_catalog:
         ui_component: "input"
       
       metadata_fields:
-        type: string
+        type: array
         title: "Metadata Fields"
-        description: "Content fields to store as blob metadata, comma separated (null = no metadata)"
+        description: "Content fields to store as blob metadata, as a list or comma-separated text of field paths (null = no metadata)"
         required: false
         default: null
         ui_component: "input"
@@ -4972,7 +5072,7 @@ executor_catalog:
     class_name: AzureServiceBusOutputExecutor
     tags: [output, messaging, azure, service-bus, queue, topic, cloudevents]
     category: "output"
-    version: "1.1"
+    version: "1.0"
 
     # Settings schema
     settings_schema:
@@ -5418,7 +5518,7 @@ executor_catalog:
     class_name: FieldSelectorExecutor
     tags: [transform, filter, privacy, fields, selection, optimization]
     category: "transform"
-    version: "1.0"
+    version: "1.1"
     
     # Settings schema for validation and UI generation
     settings_schema:
@@ -5466,11 +5566,12 @@ executor_catalog:
         ui_component: "select"
       
       fields:
-        type: string
+        type: array
         title: "Field Patterns"
-        description: "List of field names or patterns to select/exclude. Supports wildcards (temp_*, internal_*) and nested paths (metadata.author.name)"
+        description: "Field names or patterns to select/exclude, as a list, a JSON array or comma-separated text. Supports wildcards (temp_*, internal_*) and nested paths (metadata.author.name)"
+        placeholder: '["text", "metadata.*"]'
         required: true
-        default: '["field1", "field2", "metadata.*"]'
+        default: null
         ui_component: "textarea"
       
       nested_delimiter:
@@ -5559,6 +5660,137 @@ executor_catalog:
       icon: "filter"
       description_short: "Select or exclude fields"
       description_long: "Filter Content item fields by selecting only specific fields or excluding unwanted fields. Supports wildcard patterns, nested field selection, conditional filtering, and privacy-focused data masking for GDPR compliance and payload optimization."
+
+  ########################################################
+  # Template Renderer Executor
+  - id: template_renderer
+    name: "Template Renderer"
+    description: "Render a text or HTML document (for example the body of a notification email) from content fields with a sandboxed Jinja2 template, and write it back into the content item. HTML output is escaped by default. Escaping makes values safe in HTML text and in quoted attribute values; it does not make values safe as javascript: or data: URLs in href or src attributes, nor inside <script> or <style> blocks."
+    module_path: contentflow.executors.template_renderer_executor
+    class_name: TemplateRendererExecutor
+    tags: [transform, template, render, html, notification]
+    category: "transform"
+    version: "1.0"
+
+    settings_schema:
+      # ---- Common settings ----
+      enabled:
+        type: boolean
+        title: "Enabled"
+        description: "Enable or disable this executor"
+        required: false
+        default: true
+        ui_component: "checkbox"
+
+      condition:
+        type: string
+        title: "Condition"
+        description: "Condition expression evaluated per content item. Items that do not satisfy it pass through unchanged."
+        required: false
+        default: null
+        ui_component: "textarea"
+
+      fail_pipeline_on_error:
+        type: boolean
+        title: "Fail Pipeline On Error"
+        description: "Stop the pipeline when a template fails to render. Turning this off requires Continue On Error to be on."
+        required: false
+        default: true
+        ui_component: "checkbox"
+
+      debug_mode:
+        type: boolean
+        title: "Debug Mode"
+        description: "Enable debug logging (executor, content identifier and output length only; rendered output and content values are never logged)"
+        required: false
+        default: false
+        ui_component: "checkbox"
+
+      # ---- Template source ----
+      template:
+        type: string
+        title: "Template"
+        description: "Inline Jinja2 template rendered against each content item. Content fields are available as variables, plus content_id (the canonical identifier of the item). Required unless Template File is set. With Strict Undefined on, test optional fields with 'is defined'. Supports ${ENV_VAR} syntax."
+        required: false
+        default: null
+        ui_component: "textarea"
+
+      template_file:
+        type: string
+        title: "Template File"
+        description: "Template file to render, relative to Template Folder (for example alerts/incident.html). Paths that resolve outside the folder are rejected, and files included or extended by the template must be inside the same folder. The file is read when the executor is created. Set either Template or Template File, not both. Supports ${ENV_VAR} syntax."
+        required: false
+        default: null
+        ui_component: "input"
+
+      template_base_dir:
+        type: string
+        title: "Template Folder"
+        description: "Folder that holds the template files (for example a folder mounted into the container). Required when Template File is set. Supports ${ENV_VAR} syntax."
+        required: false
+        default: null
+        ui_component: "input"
+
+      # ---- Output settings ----
+      output_field:
+        type: string
+        title: "Output Field"
+        description: "Field in content.data that receives the rendered text. Dot notation (for example email.body) creates intermediate objects. With Continue On Error, a failure message is written to <output_field>_error. Supports ${ENV_VAR} syntax."
+        required: false
+        default: "rendered"
+        ui_component: "input"
+
+      output_format:
+        type: string
+        title: "Output Format"
+        description: "html escapes the output of every expression (default); text does not escape. Supports ${ENV_VAR} syntax."
+        required: false
+        default: "html"
+        options: ["html", "text"]
+        ui_component: "select"
+
+      # ---- Rendering behaviour ----
+      strict_undefined:
+        type: boolean
+        title: "Strict Undefined"
+        description: "Fail the render when the template uses a field the content item does not have. When off, missing fields render as empty text."
+        required: false
+        default: true
+        ui_component: "checkbox"
+
+      # ---- Parallel executor settings ----
+      max_concurrent:
+        type: integer
+        title: "Max Concurrent"
+        description: "Maximum number of content items rendered in parallel"
+        required: false
+        default: 5
+        min: 1
+        max: 50
+        increment: 1
+        ui_component: "number"
+
+      timeout_secs:
+        type: integer
+        title: "Timeout Seconds"
+        description: "Timeout per content item in seconds. A render that takes longer fails like any other render error (TimeoutError)."
+        required: false
+        default: 300
+        min: 10
+        ui_component: "number"
+
+      continue_on_error:
+        type: boolean
+        title: "Continue On Error"
+        description: "Keep the item in the pipeline when its template fails to render: the output field is set to null and <output_field>_error holds a message with the error kind and template line (never content values). When off, a render failure fails the item. Must be on when Fail Pipeline On Error is off."
+        required: false
+        default: false
+        ui_component: "checkbox"
+
+    ui_metadata:
+      icon: "file-text"
+      description_short: "Render text or HTML from content fields"
+      description_long: "Renders a text or HTML document, for example a notification email body, from the fields of each content item with a sandboxed Jinja2 template (inline, or from a file in one approved folder). HTML output is escaped by default, and templates cannot modify the content item or load other templates. Escaping makes values safe in HTML text and in quoted attribute values; it does not make values safe as javascript: or data: URLs in href or src attributes, nor inside <script> or <style> blocks. Rendered output and content values are never written to logs or error messages."
 
   ########################################################
   # GPT-RAG Search Index Document Generator Executor
@@ -5763,7 +5995,7 @@ executor_catalog:
     class_name: WebScrapingExecutor
     tags: [input, scraping, web, playwright]
     category: "input"
-    version: "1.0"
+    version: "1.1"
     
     settings_schema:
       # common settings
@@ -5801,17 +6033,18 @@ executor_catalog:
 
       # executor-specific settings
       start_urls:
-        type: string
+        type: array
         title: "Start URLs"
-        description: "Comma separated list of explicit URLs to start scraping from"
+        description: "URLs to start scraping from, as a list or comma-separated text"
+        placeholder: "https://example.com, https://example.org"
         required: true
-        default: "https://example.com, https://example.org"
+        default: null
         ui_component: input
       
       link_patterns:
-        type: string
+        type: array
         title: "Link Patterns"
-        description: "Comma separated list of URL patterns that followed links must match (supports wildcards)"
+        description: "URL patterns that followed links must match, as a list or comma-separated text; '*' matches any characters and a pattern without '*' must match the whole URL"
         required: false
         default: null
         ui_component: input
@@ -5819,7 +6052,7 @@ executor_catalog:
       selectors:
         type: string
         title: "Selectors"
-        description: "Dictionary of field names to CSS/XPath selectors in JSON format for content extraction"
+        description: "Field names mapped to CSS/XPath selectors (a YAML mapping or JSON text); append @attr to read an attribute"
         required: false
         default: "{\"title\": \"title\", \"body\": \"body\"}"
         ui_component: textarea
@@ -5827,7 +6060,7 @@ executor_catalog:
       render_js:
         type: boolean
         title: "Render JavaScript"
-        description: "Whether to wait for JavaScript rendering (network idle)"
+        description: "Wait for client-side JavaScript rendering: after the DOM loads, wait up to 15 seconds for network idle before extracting"
         required: false
         default: true
         ui_component: "checkbox"
@@ -5978,17 +6211,87 @@ executor_catalog:
   # Sub-pipeline Executor
   - id: subpipeline
     name: "Sub-pipeline"
-    description: "Execute a nested ContentFlow pipeline as part of the current pipeline"
-    module_path: ""  # Dynamically loaded
-    class_name: ""  # Dynamically loaded
+    description: "Execute a nested ContentFlow pipeline as part of the current pipeline. The nested pipeline is defined in the same YAML document (under the pipeline's 'subpipelines' key or in the 'pipelines' list), inline, or is a saved pipeline referenced by 'pipeline_id' (API and worker runs); only its final output is sent to the next step. Also accepted as type 'sub-pipeline'."
+    module_path: contentflow.executors.subpipeline_executor
+    class_name: SubPipelineExecutor
     tags: [pipeline, sub-pipeline, nested, modular]
     category: "pipeline"
-    version: "1.0"
+    version: "1.2"
+
+    settings_schema:
+      # common settings
+      enabled:
+        type: boolean
+        title: "Enabled"
+        description: "Enable or disable this executor"
+        required: false
+        default: true
+        ui_component: "checkbox"
+
+      condition:
+        type: string
+        title: "Condition"
+        description: "Condition to evaluate for each content item to determine if it should be processed"
+        placeholder: "Enter condition - example: data.document_type == 'invoice'"
+        required: false
+        default: null
+        ui_component: "textarea"
+
+      fail_pipeline_on_error:
+        type: boolean
+        title: "Fail Pipeline On Error"
+        description: "Fail the entire pipeline if the sub-pipeline fails"
+        required: false
+        default: true
+        ui_component: "checkbox"
+
+      debug_mode:
+        type: boolean
+        title: "Debug Mode"
+        description: "Enable debug mode for detailed logging"
+        required: false
+        default: false
+        ui_component: "checkbox"
+
+      # executor-specific settings
+      pipeline:
+        type: string
+        title: "Pipeline"
+        description: "Name of the nested pipeline (defined under 'subpipelines' of this pipeline or in the document's 'pipelines' list), or an inline pipeline definition (mapping with executors and execution_sequence or edges)"
+        placeholder: "per_document"
+        required: false
+        default: null
+        ui_component: "input"
+
+      pipeline_id:
+        type: string
+        title: "Saved Pipeline ID"
+        description: "ID of a saved pipeline; resolved by the API/worker under the same approval rules. Takes precedence over 'pipeline', which is then only a display name. Library runs need the pipeline defined in the document instead."
+        required: false
+        default: null
+        ui_component: "input"
+
+      max_iterations:
+        type: integer
+        title: "Max Iterations"
+        description: "Maximum supersteps of the nested pipeline"
+        required: false
+        default: 100
+        min: 1
+        ui_component: "number"
+
+      allow_direct_output:
+        type: boolean
+        title: "Allow Direct Output"
+        description: "Emit the nested pipeline's result as pipeline output only, without sending it to the next executor"
+        required: false
+        default: false
+        ui_component: "checkbox"
 
     ui_metadata:
       icon: "workflow"
       description_short: "Execute a nested ContentFlow pipeline"
-      description_long: "Execute a nested ContentFlow pipeline as part of the current pipeline."
+      description_long: "Execute a nested ContentFlow pipeline as part of the current pipeline. The step after the sub-pipeline receives the nested pipeline's final output once per batch."
 
   ########################################################
   # Document Set Initializer Executor
@@ -6190,7 +6493,7 @@ executor_catalog:
     class_name: CrossDocumentComparisonExecutor
     tags: [document_set, cross_document, comparison, ai, azure_openai, analysis]
     category: "document_set"
-    version: "1.0"
+    version: "1.2"
 
     settings_schema:
       enabled:
@@ -6244,18 +6547,18 @@ executor_catalog:
       endpoint:
         type: string
         title: "Azure OpenAI Endpoint"
-        description: "Azure OpenAI endpoint URL"
+        description: "Azure OpenAI service endpoint URL. Leave empty to use the deployment's default endpoint (AZURE_OPENAI_ENDPOINT)."
         placeholder: "${AZURE_OPENAI_ENDPOINT}"
-        required: true
+        required: false
         default: null
         ui_component: "input"
 
       deployment_name:
         type: string
         title: "Deployment Name"
-        description: "Azure OpenAI model deployment name"
-        placeholder: "gpt-4.1"
-        required: true
+        description: "Azure OpenAI model deployment name. Leave empty to use the deployment's default model (AZURE_OPENAI_DEPLOYMENT_NAME, or gpt-6.1-sol if unset). Retired models fall back to the default."
+        placeholder: "gpt-6.1-sol"
+        required: false
         default: null
         ui_component: "input"
 
@@ -6329,17 +6632,17 @@ executor_catalog:
       temperature:
         type: number
         title: "Temperature"
-        description: "Sampling temperature (0.0 to 2.0)"
+        description: "Sampling temperature (0.0 to 2.0). Leave empty to use the model default. Not supported by reasoning models (e.g. gpt-6.x); dropped automatically if the model rejects it."
         required: false
-        default: 0.2
+        default: null
         ui_component: "number"
 
       max_tokens:
         type: integer
         title: "Max Tokens"
-        description: "Maximum tokens in AI response"
+        description: "Maximum tokens in AI response. Leave empty to use the model default. Reasoning models count reasoning tokens toward this limit."
         required: false
-        default: 2000
+        default: null
         ui_component: "number"
 
       max_retries:
@@ -6705,7 +7008,7 @@ executor_catalog:
     class_name: CosmosDBLookupExecutor
     tags: [lookup, cosmos, azure, nosql, validation, enrichment, database]
     category: "transform"
-    version: "1.0"
+    version: "1.1"
 
     settings_schema:
       # ---- Common settings ----
@@ -6804,7 +7107,7 @@ executor_catalog:
       field_mappings:
         type: string
         title: "Field Mappings"
-        description: "Maps @param names (or 'id'/'partition_key' for point_read) to dot-paths in content.data. Example: {\"@sku\": \"product.sku\"}"
+        description: "Maps @param names (or 'id'/'partition_key' for point_read) to dot-paths in content.data, as a YAML mapping or JSON text. Example: {\"@sku\": \"product.sku\"}"
         required: false
         default: "{}"
         ui_component: "json"
@@ -6888,358 +7191,7 @@ executor_catalog:
       description_long: "Queries Azure Cosmos DB NoSQL containers to validate or enrich content fields. Supports both direct point-reads (by id and partition key) and parameterised SQL queries. Lookup values are extracted from content.data via configurable field mappings and results are written back into each content item."
 
   ########################################################
-  # Cosmos DB Dedup Executor
-  - id: template_renderer
-    name: "Template Renderer"
-    description: "Render a text or HTML document (for example the body of a notification email) from content fields with a sandboxed Jinja2 template, and write it back into the content item. HTML output is escaped by default and an optional defang filter makes URLs, domains, IPv4 addresses and email addresses readable but not clickable. Escaping makes values safe in HTML text and in quoted attribute values; it does not make values safe as javascript: or data: URLs in href or src attributes, nor inside <script> or <style> blocks."
-    module_path: contentflow.executors.template_renderer_executor
-    class_name: TemplateRendererExecutor
-    tags: [transform, template, render, html, notification, defang]
-    category: "transform"
-    version: "1.0"
-
-    settings_schema:
-      # ---- Common settings ----
-      enabled:
-        type: boolean
-        title: "Enabled"
-        description: "Enable or disable this executor"
-        required: false
-        default: true
-        ui_component: "checkbox"
-
-      condition:
-        type: string
-        title: "Condition"
-        description: "Condition expression evaluated per content item. Items that do not satisfy it pass through unchanged."
-        required: false
-        default: null
-        ui_component: "textarea"
-
-      fail_pipeline_on_error:
-        type: boolean
-        title: "Fail Pipeline On Error"
-        description: "Stop the pipeline when a template fails to render. Turning this off requires Continue On Error to be on."
-        required: false
-        default: true
-        ui_component: "checkbox"
-
-      debug_mode:
-        type: boolean
-        title: "Debug Mode"
-        description: "Enable debug logging (executor, content identifier and output length only; rendered output and content values are never logged)"
-        required: false
-        default: false
-        ui_component: "checkbox"
-
-      # ---- Template source ----
-      template:
-        type: string
-        title: "Template"
-        description: "Inline Jinja2 template rendered against each content item. Content fields are available as variables, plus content_id (the canonical identifier of the item). Required unless Template File is set. Use {{ value | defang }} to defang indicators of compromise. With Strict Undefined on, test optional fields with 'is defined'. Supports ${ENV_VAR} syntax."
-        required: false
-        default: null
-        ui_component: "textarea"
-
-      template_file:
-        type: string
-        title: "Template File"
-        description: "Template file to render, relative to Template Folder (for example alerts/incident.html). Paths that resolve outside the folder are rejected, and files included or extended by the template must be inside the same folder. The file is read when the executor is created. Set either Template or Template File, not both. Supports ${ENV_VAR} syntax."
-        required: false
-        default: null
-        ui_component: "input"
-
-      template_base_dir:
-        type: string
-        title: "Template Folder"
-        description: "Folder that holds the template files (for example a folder mounted into the container). Required when Template File is set. Supports ${ENV_VAR} syntax."
-        required: false
-        default: null
-        ui_component: "input"
-
-      # ---- Output settings ----
-      output_field:
-        type: string
-        title: "Output Field"
-        description: "Field in content.data that receives the rendered text. Dot notation (for example email.body) creates intermediate objects. With Continue On Error, a failure message is written to <output_field>_error. Supports ${ENV_VAR} syntax."
-        required: false
-        default: "rendered"
-        ui_component: "input"
-
-      output_format:
-        type: string
-        title: "Output Format"
-        description: "html escapes the output of every expression (default); text does not escape. Supports ${ENV_VAR} syntax."
-        required: false
-        default: "html"
-        options: ["html", "text"]
-        ui_component: "select"
-
-      # ---- Rendering behaviour ----
-      strict_undefined:
-        type: boolean
-        title: "Strict Undefined"
-        description: "Fail the render when the template uses a field the content item does not have. When off, missing fields render as empty text."
-        required: false
-        default: true
-        ui_component: "checkbox"
-
-      defang_values:
-        type: boolean
-        title: "Defang All Values"
-        description: "Defang the output of every {{ }} expression (URLs, domains, IPv4 addresses, email addresses) before escaping. Template text outside expressions is not changed. The defang filter is available whether or not this is on."
-        required: false
-        default: false
-        ui_component: "checkbox"
-
-      # ---- Parallel executor settings ----
-      max_concurrent:
-        type: integer
-        title: "Max Concurrent"
-        description: "Maximum number of content items rendered in parallel"
-        required: false
-        default: 5
-        min: 1
-        max: 50
-        increment: 1
-        ui_component: "number"
-
-      timeout_secs:
-        type: integer
-        title: "Timeout Seconds"
-        description: "Timeout per content item in seconds. A render that takes longer fails like any other render error (TimeoutError)."
-        required: false
-        default: 300
-        min: 10
-        ui_component: "number"
-
-      continue_on_error:
-        type: boolean
-        title: "Continue On Error"
-        description: "Keep the item in the pipeline when its template fails to render: the output field is set to null and <output_field>_error holds a message with the error kind and template line (never content values). When off, a render failure fails the item. Must be on when Fail Pipeline On Error is off."
-        required: false
-        default: false
-        ui_component: "checkbox"
-
-    ui_metadata:
-      icon: "file-text"
-      description_short: "Render text or HTML from content fields"
-      description_long: "Renders a text or HTML document, for example a notification email body, from the fields of each content item with a sandboxed Jinja2 template (inline, or from a file in one approved folder). HTML output is escaped by default, templates cannot modify the content item or load other templates, and an optional defang filter rewrites URLs, domains, IPv4 addresses and email addresses so they are readable but not clickable. Escaping makes values safe in HTML text and in quoted attribute values; it does not make values safe as javascript: or data: URLs in href or src attributes, nor inside <script> or <style> blocks. Rendered output and content values are never written to logs or error messages."
-  - id: cosmos_db_dedup
-    name: "Cosmos DB Dedup"
-    description: >-
-      Make an external side effect happen once per business key, even when the same item is
-      processed more than once. A 'claim' step records a claim with a lease before the side
-      effect; a 'complete' step turns the claim into a permanent completion marker after the
-      side effect is confirmed. Records are documents in an Azure Cosmos DB for NoSQL container.
-      Pattern: claim step, then the side-effect step with condition
-      "data.dedup.status == 'claimed'", then a complete step whose condition checks the
-      side-effect step's success field. Lease rule: lease_seconds must be longer than the time
-      between claim and complete (the protected call including its timeout and polling), and
-      lease_seconds plus the longest delay between the worker receiving the message and the claim
-      must stay below the worker's queue visibility timeout (300 s by default). Run workers for
-      such pipelines with QUEUE_MAX_MESSAGES=1. A side effect that outlives its lease can repeat.
-      Store write retries are off by design. Uses managed identity by default.
-    module_path: contentflow.executors.cosmos_db_dedup_executor
-    class_name: CosmosDBDedupExecutor
-    tags: [dedup, idempotency, lease, cosmos, azure, nosql, side-effect, control_flow]
-    category: "utility"
-    version: "1.1"
-
-    settings_schema:
-      # ---- Common settings ----
-      enabled:
-        type: boolean
-        title: "Enabled"
-        description: "Enable or disable this executor"
-        required: false
-        default: true
-        ui_component: "checkbox"
-
-      condition:
-        type: string
-        title: "Condition"
-        description: "Condition expression evaluated per content item. On a 'complete' step use the side-effect step's success field, for example data.notify_result.status == 'sent', so completion runs only after a confirmed side effect."
-        required: false
-        default: ""
-        ui_component: "textarea"
-
-      fail_pipeline_on_error:
-        type: boolean
-        title: "Fail Pipeline On Error"
-        description: "Fail the pipeline run when a store error occurs (default). Setting false is only allowed together with continue_on_error true."
-        required: false
-        default: true
-        ui_component: "checkbox"
-
-      debug_mode:
-        type: boolean
-        title: "Debug Mode"
-        description: "Log step timings. Key values, record bodies and secrets are never logged."
-        required: false
-        default: false
-        ui_component: "checkbox"
-
-      # ---- Connection settings ----
-      cosmos_endpoint:
-        type: string
-        title: "Cosmos DB Endpoint"
-        description: "Azure Cosmos DB account endpoint URL. Supports ${ENV_VAR} syntax."
-        required: true
-        default: ""
-        ui_component: "input"
-
-      credential_type:
-        type: string
-        title: "Credential Type"
-        description: "Authentication method: 'default_azure_credential' (managed identity, default) or 'key' (requires cosmos_key)"
-        required: false
-        default: "default_azure_credential"
-        options: ["default_azure_credential", "key"]
-        ui_component: "select"
-
-      cosmos_key:
-        type: string
-        title: "Cosmos DB Key"
-        description: "Cosmos DB account key. Required only when credential_type is 'key'. Supports ${ENV_VAR} syntax."
-        required: false
-        default: ""
-        ui_component: "password"
-
-      cosmos_database:
-        type: string
-        title: "Database Name"
-        description: "Cosmos DB database name (must already exist). Supports ${ENV_VAR} syntax."
-        required: true
-        default: ""
-        ui_component: "input"
-
-      cosmos_container:
-        type: string
-        title: "Container Name"
-        description: "Cosmos DB container that holds the dedup records (must already exist, with a partition key path matching partition_key_path). Supports ${ENV_VAR} syntax."
-        required: true
-        default: ""
-        ui_component: "input"
-
-      # ---- Dedup behaviour ----
-      operation:
-        type: string
-        title: "Operation"
-        description: "'claim' goes before the side effect and marks each item claimed, duplicate or error. 'complete' goes after the side effect and acts only on items marked claimed."
-        required: false
-        default: "claim"
-        options: ["claim", "complete"]
-        ui_component: "select"
-
-      key_fields:
-        type: array
-        title: "Key Fields"
-        description: "Dot-paths in content.data whose values form the business key. Required for 'claim'. Example: [\"incident.id\"]. A missing or empty value is an error."
-        required: false
-        default: null
-        ui_component: "json"
-
-      key_prefix:
-        type: string
-        title: "Key Prefix"
-        description: "Text placed before the key values. Use a different prefix for each side effect that shares a container."
-        required: false
-        default: ""
-        ui_component: "input"
-
-      output_field:
-        type: string
-        title: "Output Field"
-        description: "Field in content.data that receives {status, reason, key_hash}. Status is claimed, duplicate, completed or error."
-        required: false
-        default: "dedup"
-        ui_component: "input"
-
-      lease_seconds:
-        type: integer
-        title: "Lease Seconds"
-        description: "How long a claim blocks other runs. Must be longer than the time between claim and complete, and lease_seconds plus the longest delay between the worker receiving the message and the claim must stay below the worker's queue visibility timeout (300 s by default). Use QUEUE_MAX_MESSAGES=1 on the worker."
-        required: false
-        default: 120
-        min: 1
-        ui_component: "number"
-
-      ttl_seconds:
-        type: integer
-        title: "Record Time To Live (Seconds)"
-        description: "0 (default) writes no ttl. Otherwise records carry this ttl and must be greater than lease_seconds; it takes effect only when time to live is enabled on the container."
-        required: false
-        default: 0
-        min: 0
-        ui_component: "number"
-
-      store_key_values:
-        type: boolean
-        title: "Store Key Values"
-        description: "Keep the raw key values in the record. Off by default: only the SHA-256 hash of the key is stored."
-        required: false
-        default: false
-        ui_component: "checkbox"
-
-      partition_key_path:
-        type: string
-        title: "Partition Key Path"
-        description: "Partition key path of the container: '/id' (default, the partition is the record id) or '/<property>' with partition_key_field set."
-        required: false
-        default: "/id"
-        ui_component: "input"
-
-      partition_key_field:
-        type: string
-        title: "Partition Key Field"
-        description: "When partition_key_path is not '/id': the content.data path (one of key_fields) whose value is the partition key."
-        required: false
-        default: ""
-        ui_component: "input"
-
-      on_duplicate:
-        type: string
-        title: "On Duplicate"
-        description: "'mark' (default) keeps duplicates in the output with a duplicate result. 'drop' removes them; when every item is a duplicate the step returns an empty list."
-        required: false
-        default: "mark"
-        options: ["mark", "drop"]
-        ui_component: "select"
-
-      continue_on_error:
-        type: boolean
-        title: "Continue On Error"
-        description: "When false (default) a store error or missing key value fails the run. When true the item passes with status 'error', which downstream conditions treat as not claimed."
-        required: false
-        default: false
-        ui_component: "checkbox"
-
-      # ---- Parallel executor settings ----
-      max_concurrent:
-        type: integer
-        title: "Max Concurrent Items"
-        description: "Maximum number of items processed in parallel"
-        required: false
-        default: 5
-        min: 1
-        max: 50
-        increment: 1
-        ui_component: "number"
-
-      timeout_secs:
-        type: integer
-        title: "Timeout Seconds"
-        description: "Timeout per item in seconds"
-        required: false
-        default: 300
-        min: 10
-        ui_component: "number"
-
-    ui_metadata:
-      icon: "shield-check"
-      description_short: "Run a side effect once per key"
-      description_long: "Makes an external side effect happen once per business key, even when the same item is processed more than once. Place a 'claim' step before the side-effect step and guard the side effect with the condition data.dedup.status == 'claimed'. Place a 'complete' step after it, with a condition on the side-effect step's success field, so the key is marked completed only after a confirmed side effect. A claim holds a lease; a run that died after claiming is taken over once the lease expires. Keep lease_seconds longer than the time between claim and complete, keep lease_seconds plus the receive-to-claim delay below the worker's queue visibility timeout (300 s by default), and run the worker with QUEUE_MAX_MESSAGES=1."
+  # HTTP Request Executor (and its Output entry)
   - id: http_request
     name: "HTTP Request"
     description: "Call an HTTP endpoint for every content item and store the response in the item, for example an Azure Logic App with a Request trigger or an Azure REST API. Authenticates with a Microsoft Entra token of the ContentFlow identity, builds the JSON body and query from item fields, follows asynchronous 202 + Location operations, retries transient failures, and records a per-item result. Setting values written as a whole ${ENV_VAR} are resolved from the environment; embedded placeholders are rejected."
@@ -7247,7 +7199,7 @@ executor_catalog:
     class_name: HttpRequestExecutor
     tags: [http, rest, api, logic-apps, azure, integration, entra, polling]
     category: "transform"
-    version: "1.1"
+    version: "1.0"
 
     settings_schema:
       # ---- Common settings ----
@@ -7493,7 +7445,7 @@ executor_catalog:
     class_name: HttpRequestExecutor
     tags: [http, rest, api, logic-apps, webhook, azure, integration, entra, polling, output]
     category: "output"
-    version: "1.1"
+    version: "1.0"
 
     settings_schema:
       # ---- Common settings ----

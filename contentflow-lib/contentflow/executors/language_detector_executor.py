@@ -44,7 +44,7 @@ class LanguageDetectorExecutor(AzureOpenAIAgentExecutor):
             id="lang_detector",
             settings={
                 "endpoint": "https://your-endpoint/",
-                "deployment_name": "gpt-4",
+                "deployment_name": "gpt-6.1-sol",
                 "detect_multiple": True,
                 "include_confidence": True,
                 "detect_script": True,
@@ -139,7 +139,7 @@ class LanguageDetectorExecutor(AzureOpenAIAgentExecutor):
         
         # Override instructions
         settings["instructions"] = instructions
-        settings["response_as_json"] = True # Ensure JSON response
+        settings["parse_response_as_json"] = True  # Store the detection result as an object
         
         # Call parent constructor
         super().__init__(

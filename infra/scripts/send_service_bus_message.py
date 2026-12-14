@@ -14,7 +14,7 @@ Usage (from the repository root, using the library environment):
 
     uv run --project contentflow-lib python infra/scripts/send_service_bus_message.py \\
         --namespace example-namespace --queue events-in \\
-        --file contentflow-lib/samples/47-event-triage/sample-event.json \\
+        --file path/to/message.json \\
         --message-id EVT-20260101-0001 --correlation-id EVT-20260101-0001 --dry-run
 
 Remove --dry-run to send. A dry run validates the file and prints the message properties and the

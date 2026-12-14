@@ -27,10 +27,10 @@ pipelines:
       # Load content
       - id: content_loader
         type: content_retriever
-        debug_mode: false
         settings:
+          debug_mode: false
           blob_storage_account: "${AZURE_STORAGE_ACCOUNT_NAME}"
-          blob_storage_credential_type: "default_azure_credential"
+          blob_storage_account_credential_type: "default_azure_credential"
           include_content_bytes_as_field: false
           use_temp_file_for_content: true
           temp_folder: "./tmp/docs"
@@ -39,8 +39,8 @@ pipelines:
 
       - id: extract_content
         type: pdf_extractor # refers to the id in executor_catalog.yaml
-        debug_mode: true
         settings:
+          debug_mode: true
           max_concurrent: 5
       
       # - id: extract_content
@@ -57,17 +57,17 @@ pipelines:
       #     # content_understanding_credential_type: "azure_key_credential"
       #     # content_understanding_subscription_key: ${AZURE_CONTENT_UNDERSTANDING_API_KEY}
       #     content_understanding_api_version: "2025-11-01"
-      #     content_understanding_model_mappings: "{\"gpt-4.1\":\"gpt-4.1\",\"gpt-4.1-mini\":\"gpt-4.1-mini\",\"text-embedding-3-large\":\"text-embedding-3-large\"}"
+      #     content_understanding_model_mappings: "{\"gpt-5.2\":\"gpt-5.2\",\"text-embedding-3-large\":\"text-embedding-3-large\"}"
       #     content_understanding_timeout: 360
       #     content_understanding_polling_interval: 2
 
       - id: summarizer
         type: text_summarizer # refers to the id in executor_catalog.yaml
-        debug_mode: false
         settings:
+          debug_mode: false
           max_concurrent: 2
           endpoint: "${AZURE_OPENAI_ENDPOINT}"
-          deployment_name: "gpt-4.1-mini"
+          deployment_name: "${AZURE_OPENAI_DEPLOYMENT_NAME}"
           credential_type: "default_azure_credential"
           # Summarization-specific settings
           summary_length: "short"  # Options: brief, short, medium, detailed
@@ -84,11 +84,11 @@ pipelines:
       # Extract entities with context
       - id: entity_extractor
         type: entity_extractor # refers to the id in executor_catalog.yaml
-        debug_mode: false
         settings:
+          debug_mode: false
           max_concurrent: 2
           endpoint: "${AZURE_OPENAI_ENDPOINT}"
-          deployment_name: "gpt-4.1-mini"
+          deployment_name: "${AZURE_OPENAI_DEPLOYMENT_NAME}"
           credential_type: "default_azure_credential"
           # Entity extraction-specific settings
           entity_types: 
@@ -113,11 +113,11 @@ pipelines:
 
       - id: pii_detector
         type: pii_detector # refers to the id in executor_catalog.yaml
-        debug_mode: false
         settings:
+          debug_mode: false
           max_concurrent: 2
           endpoint: "${AZURE_OPENAI_ENDPOINT}"
-          deployment_name: "gpt-4.1-mini"
+          deployment_name: "${AZURE_OPENAI_DEPLOYMENT_NAME}"
           credential_type: "default_azure_credential"
           pii_types: ["name", "email", "phone", "ssn", "credit_card", "address"]
           action: "detect"  # Options: "detect", "redact", "mask", "label"
@@ -130,11 +130,12 @@ pipelines:
           include_full_response: true
 
       # Output results
+      # Join target: merges the three branches back into one item per document
       - id: output
-        type: pass_through
-        debug_mode: false
-    
-    # Explicit edge configuration for fan-out/fan-in
+        type: fan_in_aggregator
+        settings:
+          debug_mode: false
+          
     edges:
       # Sequential start
       - from: discover_blobs

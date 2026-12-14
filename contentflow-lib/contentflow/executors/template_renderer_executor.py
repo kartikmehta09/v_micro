@@ -16,10 +16,6 @@ so the executor is secure by default:
   blocked, the item's data cannot be modified, no extensions are enabled, and
   no template outside the allowed source (the inline template, or one folder)
   can be loaded.
-- An optional ``defang`` filter (and the ``defang_values`` setting, which
-  applies it to every expression) rewrites URLs, domain names, IPv4 addresses
-  and email addresses so that indicators of compromise are readable but not
-  clickable.
 - Rendered output and content values are never written to logs, processing
   logs or error fields. Error messages hold only the error kind and the
   template line.
@@ -38,7 +34,6 @@ from jinja2.sandbox import ImmutableSandboxedEnvironment
 
 from .parallel_executor import ParallelExecutor
 from ..models import Content
-from ..utils.defang import defang
 
 logger = logging.getLogger("contentflow.executors.template_renderer")
 
@@ -103,9 +98,6 @@ class TemplateRendererExecutor(ParallelExecutor):
           or "text" (not escaped). Supports ${ENV_VAR}.
         - strict_undefined (bool): A missing variable fails the render
           (default true); false renders it as empty text.
-        - defang_values (bool): Defang the output of every ``{{ }}``
-          expression before escaping. Default: false. The ``defang`` filter is
-          always available.
         - continue_on_error (bool): On a render failure set the output field
           to null and ``<output_field>_error`` to a message instead of failing
           the item. Default: false.
@@ -123,7 +115,7 @@ class TemplateRendererExecutor(ParallelExecutor):
           settings:
             template: |
               <h1>{{ title }}</h1>
-              <p>Reported by {{ reporter | defang }}</p>
+              <p>Reported by {{ reporter }}</p>
             output_field: email.body
         ```
     """
@@ -159,7 +151,6 @@ class TemplateRendererExecutor(ParallelExecutor):
         self._validate_dot_path(self._error_field, "output_field")
 
         self.strict_undefined = self._bool_setting("strict_undefined", True)
-        self.defang_values = self._bool_setting("defang_values", False)
 
         template = self.get_setting("template")
         template_file = self.get_setting("template_file")
@@ -195,11 +186,7 @@ class TemplateRendererExecutor(ParallelExecutor):
             undefined=StrictUndefined if self.strict_undefined else Undefined,
             loader=loader,
             auto_reload=False,
-            # Applied to the output of every {{ }} expression (not to template
-            # literal text), before escaping.
-            finalize=defang if self.defang_values else None,
         )
-        self._env.filters["defang"] = defang
 
         self._template = self._compile(template, relative_name)
 

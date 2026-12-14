@@ -8,12 +8,12 @@ pipelines:
     executors:
       - id: classifier
         type: content_classifier # refers to the id in executor_catalog.yaml
-        debug_mode: true
         settings:
+          debug_mode: true
           # Azure OpenAI configuration
           max_concurrent: 2
           endpoint: "${AZURE_OPENAI_ENDPOINT}"
-          deployment_name: "gpt-4.1-mini"
+          deployment_name: "${AZURE_OPENAI_DEPLOYMENT_NAME}"
           credential_type: "default_azure_credential"
           temperature: 0.2  # Low temperature for consistent classification
           max_tokens: 500

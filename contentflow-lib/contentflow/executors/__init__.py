@@ -38,13 +38,12 @@ from .language_detector_executor import LanguageDetectorExecutor
 from .translation_executor import TranslationExecutor
 from .field_mapper_executor import FieldMapperExecutor
 from .field_selector_executor import FieldSelectorExecutor
+from .template_renderer_executor import TemplateRendererExecutor
 from .gptrag_search_index_doc_generator import GPTRAGSearchIndexDocumentGeneratorExecutor
 from .web_scraping_executor import WebScrapingExecutor
 from .pass_through import PassThroughExecutor
 from .cosmos_db_lookup_executor import CosmosDBLookupExecutor
-from .cosmos_db_dedup_executor import CosmosDBDedupExecutor
 from .http_request_executor import HttpRequestExecutor
-from .template_renderer_executor import TemplateRendererExecutor
 
 # Document Set executors
 from .document_set_initializer import DocumentSetInitializerExecutor
@@ -102,12 +101,11 @@ __all__ = [
     "TranslationExecutor",
     "FieldMapperExecutor",
     "FieldSelectorExecutor",
+    "TemplateRendererExecutor",
     "GPTRAGSearchIndexDocumentGeneratorExecutor",
     "PassThroughExecutor",
     "CosmosDBLookupExecutor",
-    "CosmosDBDedupExecutor",
     "HttpRequestExecutor",
-    "TemplateRendererExecutor",
     # Document Set
     "DocumentSetInitializerExecutor",
     "DocumentSetCollectorExecutor",

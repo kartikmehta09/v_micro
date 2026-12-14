@@ -208,7 +208,8 @@ class HttpRequestExecutor(ParallelExecutor):
               response; a missing path (or a non-JSON response) gives a failed result.
             - continue_on_error (bool): Write a failed result and go on (default true). When
               false, the failed result is written and the step raises ``HttpRequestError`` for the
-              item once every other item of the batch has finished; this requires
+              item once the items already in flight have finished (items not started yet are
+              skipped and marked failed, as for every ``ParallelExecutor``); this requires
               ``fail_pipeline_on_error: true``.
             - max_concurrent (int): Items processed at the same time (default 5).
             - timeout_secs (int): The pipeline's limit per item (default 720). The step enforces
@@ -616,24 +617,15 @@ class HttpRequestExecutor(ParallelExecutor):
         input: Union[Content, List[Content]],
         ctx: WorkflowContext[Union[Content, List[Content]], Union[Content, List[Content]]],
     ) -> Union[Content, List[Content]]:
-        """Process the batch; every item finishes before resources are released."""
-        items = input if isinstance(input, list) else [input]
-        if not items:
+        """
+        Process the batch with ParallelExecutor's batch handling; every item finishes before the
+        resources are released. An empty batch (for example a conditional branch that received no
+        item) opens no resources.
+        """
+        if isinstance(input, list) and not input:
             return input
-
-        semaphore = asyncio.Semaphore(self.max_concurrent)
-
-        async def run_item(item: Content) -> Content:
-            async with semaphore:
-                return await self._process_content_item_internal(item)
-
         async with self._open_resources():
-            results = await asyncio.gather(*(run_item(item) for item in items), return_exceptions=True)
-
-        for result in results:  # the first error is raised only after the resources are closed
-            if isinstance(result, BaseException):
-                raise result
-        return list(results) if isinstance(input, list) else results[0]
+            return await super().process_input(input, ctx)
 
     async def process_content_item(self, content: Content) -> Content:
         """Call the endpoint for one item and write the result record."""

@@ -1,7 +1,7 @@
 // Service Bus Module (optional connector)
-// Creates a Service Bus namespace with an input and an output queue, Entra ID only access,
-// data-plane RBAC, and a private endpoint (AILZ) or public endpoint (standalone).
-// The private endpoint DNS zone group is registered by main.bicep (same pattern as storage, cosmos, ACR).
+// Creates a Service Bus namespace with an input and an output queue, Entra ID only access and data-plane RBAC.
+// In private mode public network access is disabled; main.bicep adds the private endpoint and its DNS records
+// with the other private endpoints.
 
 @description('Service Bus namespace name')
 param serviceBusNamespaceName string
@@ -18,6 +18,9 @@ param skuName string
 
 @description('Premium messaging units (ignored for Standard)')
 param premiumCapacity int = 1
+
+@description('Zone redundancy (Premium only)')
+param zoneRedundant bool = false
 
 @description('Name of the queue ContentFlow pipelines read from')
 param inputQueueName string
@@ -43,11 +46,9 @@ param dataRolePrincipalIds array
 @description('Principal ID of the identity running the deployment (user or service principal; optional, granted send and receive for smoke tests)')
 param deployerPrincipalId string = ''
 
-@description('Enable private endpoint and disable public network access (AILZ mode)')
-param enablePrivateEndpoint bool = false
-
-@description('Subnet ID for the private endpoint (required when enablePrivateEndpoint is true)')
-param privateEndpointSubnetId string = ''
+@description('Public network access: Disabled in private mode (the namespace is reached through its private endpoint)')
+@allowed(['Enabled', 'Disabled'])
+param publicNetworkAccess string = 'Enabled'
 
 @description('Tags for resources')
 param tags object = {}
@@ -95,12 +96,12 @@ module serviceBusNamespace 'br/public:avm/res/service-bus/namespace:0.17.1' = {
     } : {
       name: 'Standard'
     }
-    zoneRedundant: isPremium
+    zoneRedundant: isPremium && zoneRedundant
     minimumTlsVersion: '1.2'
     disableLocalAuth: true
     authorizationRules: []
-    publicNetworkAccess: enablePrivateEndpoint ? 'Disabled' : 'Enabled'
-    networkRuleSets: enablePrivateEndpoint ? {
+    publicNetworkAccess: publicNetworkAccess
+    networkRuleSets: publicNetworkAccess == 'Disabled' ? {
       defaultAction: 'Deny'
       publicNetworkAccess: 'Disabled'
       trustedServiceAccessEnabled: true
@@ -120,15 +121,6 @@ module serviceBusNamespace 'br/public:avm/res/service-bus/namespace:0.17.1' = {
       }, duplicateDetectionProperties)
     ]
     roleAssignments: concat(identitySenderAssignments, identityReceiverAssignments, deployerRoleAssignments)
-    privateEndpoints: enablePrivateEndpoint ? [
-      {
-        name: '${serviceBusNamespaceName}-pe'
-        resourceGroupResourceId: resourceGroup().id
-        subnetResourceId: privateEndpointSubnetId
-        service: 'namespace'
-        privateLinkServiceConnectionName: '${serviceBusNamespaceName}-plsc'
-      }
-    ] : []
     tags: tags
   }
 }
@@ -137,6 +129,5 @@ module serviceBusNamespace 'br/public:avm/res/service-bus/namespace:0.17.1' = {
 output name string = serviceBusNamespace.outputs.name
 output resourceId string = serviceBusNamespace.outputs.resourceId
 output fullyQualifiedNamespace string = replace(replace(serviceBusNamespace.outputs.serviceBusEndpoint, 'https://', ''), ':443/', '')
-output privateEndpointName string = enablePrivateEndpoint ? '${serviceBusNamespaceName}-pe' : ''
 output inputQueueName string = inputQueueName
 output outputQueueName string = outputQueueName

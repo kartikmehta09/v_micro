@@ -7,6 +7,8 @@ from typing import Dict, Any, Optional
 from .azure_openai_agent_executor import AzureOpenAIAgentExecutor
 from ..models import Content
 
+from ..utils.settings_parsing import parse_list_setting, parse_json_setting
+
 logger = logging.getLogger("contentflow.executors.sentiment_analysis_executor")
 
 
@@ -44,7 +46,7 @@ class SentimentAnalysisExecutor(AzureOpenAIAgentExecutor):
             id="sentiment_analyzer",
             settings={
                 "endpoint": "https://your-endpoint/",
-                "deployment_name": "gpt-4",
+                "deployment_name": "gpt-6.1-sol",
                 "granularity": "document",
                 "include_confidence": True,
                 "include_emotions": True,
@@ -74,7 +76,7 @@ class SentimentAnalysisExecutor(AzureOpenAIAgentExecutor):
         granularity = settings.get("granularity", "document")
         include_confidence = settings.get("include_confidence", True)
         include_emotions = settings.get("include_emotions", False)
-        aspects = settings.get("aspects", None)
+        aspects = parse_list_setting(settings.get("aspects"))
         scale = settings.get("scale", "3-point")
         
         # Build specialized instructions

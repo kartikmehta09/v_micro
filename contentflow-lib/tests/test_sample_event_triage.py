@@ -1,13 +1,10 @@
 """Tests for the 47-event-triage sample.
 
-Team-readiness work item, task T008 (AC-07, AC-08); routing on the classifier's connection,
-conditional-edges work item, task T012 (AC-11).
-
 Two groups, both offline (no network, no credentials):
 
 1. Static checks of ``pipeline.yaml``: executor types and setting names exist in
    ``executor_catalog.yaml``, edges reference existing steps, the classifier's connection carries
-   the routing conditions (one ``conditional_parallel`` edge, written once per branch), every
+   the routing conditions (one conditional edge, written once per branch), every
    address comes from a whole ``${ENV_VAR}``, the agent definitions are valid and match the
    pipeline, the sample event satisfies the intake contract, the steps can be created and the
    whole pipeline builds, and the helper templates escape event values.
@@ -55,8 +52,7 @@ EXPECTED_ROUTES: Dict[str, Optional[str]] = {
     "mailbox_build_query": MAILBOX_CONDITION,
     "endpoint_build_query": ENDPOINT_CONDITION,
 }
-# The only step that keeps a step-level condition: it tests the send result, not the routing.
-COMPLETION_CONDITION = "summary_data.service_bus_output.status == 'sent'"# The branches that must run for each category (the baseline branch always runs).
+# The branches that must run for each category (the baseline branch always runs).
 BRANCHES_BY_CATEGORY: Dict[str, Set[str]] = {
     "identity": {"baseline", "identity"},
     "mailbox": {"baseline", "identity", "mailbox"},
@@ -76,9 +72,6 @@ STEP_ENVIRONMENT = {
     "SERVICE_BUS_FULLY_QUALIFIED_NAMESPACE": "example-namespace.servicebus.windows.net",
     "SERVICE_BUS_INPUT_QUEUE_NAME": "events-in",
     "SERVICE_BUS_OUTPUT_QUEUE_NAME": "events-out",
-    "COSMOS_ENDPOINT": "https://example-account.documents.azure.com:443/",
-    "COSMOS_DATABASE": "example-db",
-    "COSMOS_DEDUP_CONTAINER": "example-dedup",
     "FOUNDRY_PROJECT_ENDPOINT": "https://example-account.services.ai.azure.com/api/projects/example-project",
     "LOG_ANALYTICS_QUERY_URL": "https://api.loganalytics.azure.com/v1/workspaces/00000000-0000-0000-0000-000000000000/query",
 }
@@ -171,7 +164,7 @@ def _create_step(step: Dict[str, Any], catalog_path: Path = CATALOG_PATH):
 
 
 # ---------------------------------------------------------------------------
-# AC-07: structure of the sample
+# Structure of the sample
 # ---------------------------------------------------------------------------
 
 def test_sample_contains_the_documented_files():
@@ -226,21 +219,21 @@ def test_every_step_is_reachable_and_the_graph_has_one_start(pipeline, steps):
 def test_the_classifier_connection_carries_the_routing_conditions(pipeline):
     """Routing is written once per branch, on the connection that leaves the classifier."""
     edge = _routing_edge(pipeline)
-    assert edge["type"] == "conditional_parallel"  # every match: an item can go to several branches
+    assert edge["type"] == "conditional"  # every matching target receives the item
     assert _route_conditions(edge) == EXPECTED_ROUTES
     # The baseline target has no condition (it receives every item); nothing is marked as the default.
     baseline = next(t for t in _edge_targets(edge) if _target_id(t) == "baseline_build_query")
     assert baseline == "baseline_build_query" or "condition" not in baseline
-    assert "default" not in _route_conditions(edge).values()
+    assert not any(isinstance(target, dict) and target.get("default") for target in _edge_targets(edge))
     # The classifier is not the start of the graph, so the worker's resume logic keeps the edge.
     assert ROUTING_SOURCE != "receive"
-    assert {s for e in pipeline["edges"] if e["to"] == ROUTING_SOURCE for s in _edge_sources(e)} == {"dedup_claim"}
+    assert {s for e in pipeline["edges"] if e["to"] == ROUTING_SOURCE for s in _edge_sources(e)} == {"receive"}
 
 
-def test_only_the_completion_step_has_a_step_condition(steps):
-    """Routing conditions are on the connection; the one step condition tests the send result."""
+def test_no_step_has_a_step_condition(steps):
+    """Routing conditions are on the connection; no step carries a condition of its own."""
     actual = {sid: (step.get("settings") or {}).get("condition") for sid, step in steps.items() if (step.get("settings") or {}).get("condition")}
-    assert actual == {"dedup_complete": COMPLETION_CONDITION}
+    assert actual == {}
 
 
 def test_fan_out_and_join_shape(pipeline, steps):
@@ -281,9 +274,12 @@ def test_readme_documents_every_environment_variable_and_the_routing_on_the_conn
         assert name in readme, f"README does not mention {name}"
     assert "not_needed" in readme and "unknown" in readme
     # The routing documentation: conditions written once on the classifier's connection, the
-    # baseline that always runs, the not-routed batch that keeps the join firing, the designer.
-    assert "conditional_parallel" in readme and "classifier's connection" in readme
-    assert "not-routed" in readme and "double-click" in readme
+    # baseline that always runs, the empty lists that keep the join firing, the designer.
+    assert "type: conditional" in readme and "classifier's connection" in readme
+    assert "empty list" in readme and "YAML view" in readme
+    # Publishing follows the API's governance: save, approve with another identity, then the vault.
+    assert "Approver" in readme and "PIPELINE_APPROVAL_REQUIRED" in readme
+    assert "conditional_parallel" not in readme and "publish_pipeline" not in readme
     # Every condition of the connection is documented as written in the pipeline.
     for condition in (c for c in _route_conditions(_routing_edge(pipeline)).values() if c):
         assert condition in readme, f"README does not show the routing condition: {condition}"
@@ -294,7 +290,7 @@ def test_readme_documents_every_environment_variable_and_the_routing_on_the_conn
 
 def test_pipeline_header_describes_routing_on_the_connection():
     text = PIPELINE_PATH.read_text(encoding="utf-8")
-    assert "conditional_parallel" in text
+    assert "a conditional edge" in text and "conditional_parallel" not in text
     assert "never built" not in text and "does not use them" not in text
 
 
@@ -338,15 +334,10 @@ def test_published_message_id_always_fits_the_service_bus_limit(pipeline, steps,
             event[name] = max(spec["enum"], key=len)
     content = _content({"event": event})
 
-    # The hash the claim writes (real key building) goes where the template reads it
-    claim = _create_step(steps["dedup_claim"])
-    key_hash, _ = claim._build_key(content)
-    content.data[steps["dedup_claim"]["settings"]["output_field"]] = {"status": "claimed", "reason": "new", "key_hash": key_hash}
-
     # Every placeholder of the template must resolve to something known here; unknown ones fail the test
     for placeholder in re.findall(r"\{([^{}]+)\}", template):
         root = placeholder.split(".")[0]
-        assert root in ("event", "dedup", "executor_id", "id"), f"template placeholder '{placeholder}' is not covered by this test"
+        assert root in ("event", "executor_id", "id"), f"template placeholder '{placeholder}' is not covered by this test"
         if root == "event":
             assert placeholder.split(".", 1)[1] in event, f"'{placeholder}' has no length bound in the intake schema"
     for identifier in ("canonical_id", "unique_id", "filename"):
@@ -359,10 +350,9 @@ def test_published_message_id_always_fits_the_service_bus_limit(pipeline, steps,
     assert "unknown" not in message_id  # no placeholder was left unresolved
 
 
-def test_message_id_template_follows_the_dedup_key(steps):
-    """The result message ID is the dedup key hash, so a repeated event version is one message for the output queue."""
-    assert steps["publish"]["settings"]["message_id_template"] == "{dedup.key_hash}"
-    assert steps["dedup_claim"]["settings"]["output_field"] == "dedup"
+def test_message_id_template_is_the_input_message_id(steps):
+    """The result message ID is the input message ID, so a repeated run of one message is one result message."""
+    assert steps["publish"]["settings"]["message_id_template"] == "{id.unique_id}"
 
 
 def test_documentation_states_that_a_failed_assessment_is_not_redelivered():
@@ -374,16 +364,21 @@ def test_documentation_states_that_a_failed_assessment_is_not_redelivered():
     assert "the message is redelivered" not in pipeline_text.replace("NOT redelivered", "")
 
 
-def test_documented_dedup_demo_uses_another_message_id():
-    """A resend with the same message ID is discarded by queue duplicate detection before the pipeline sees it."""
-    readme = (SAMPLE_DIR / "README.md").read_text(encoding="utf-8")
-    assert "different `--message-id`" in readme
-    assert "duplicate detection" in readme and "same** message ID" in readme
-    assert "Send the same file twice" not in readme
+def test_an_event_version_has_one_idempotency_key(steps, sample_event, monkeypatch):
+    """The same event sent with a new message ID shares the key; an updated event gets a new one."""
+    for name, value in STEP_ENVIRONMENT.items():
+        monkeypatch.setenv(name, value)
+    receive = _create_step(steps["receive"])
+    updated = {**sample_event, "last_modified": "2026-01-02T08:00:00Z"}
+
+    first = receive._key_for("message-1", sample_event)
+    assert first.startswith("fields:")
+    assert receive._key_for("message-2", copy.deepcopy(sample_event)) == first
+    assert receive._key_for("message-3", updated) != first
 
 
 # ---------------------------------------------------------------------------
-# AC-07: agents, sample event, helper templates
+# Agents, sample event, helper templates
 # ---------------------------------------------------------------------------
 
 @pytest.fixture(scope="module")
@@ -430,7 +425,7 @@ def test_sample_event_meets_the_intake_contract(steps, sample_event):
     settings = steps["receive"]["settings"]
     validator = Draft202012Validator(settings["json_schema"])
     assert list(validator.iter_errors(sample_event)) == []
-    for dotted in settings["required_fields"]:
+    for dotted in settings["required_fields"] + settings["idempotency_key_fields"]:
         assert sample_event.get(dotted), dotted
     # Synthetic data only: documentation address ranges and the reserved example domain.
     assert sample_event["user"].endswith("@contoso.example")
@@ -509,7 +504,7 @@ def test_confidence_guard_never_allows_high_with_missing_evidence(steps, assessm
 
 
 # ---------------------------------------------------------------------------
-# AC-08: the routing section, in process
+# The routing section, in process
 # ---------------------------------------------------------------------------
 
 def _routing_section(pipeline: Dict[str, Any]) -> Dict[str, Any]:
@@ -585,11 +580,11 @@ def _branch_fields(pipeline: Dict[str, Any]) -> Dict[str, Set[str]]:
     return fields
 
 
-async def _run_items(pipeline: Dict[str, Any], message):
-    """Run the routing section with a message: a list of items, or a single item."""
+async def _run_items(pipeline: Dict[str, Any], items: List[Content]):
+    """Run the routing section with a list of items (the API and the worker always pass lists)."""
     reduced = _reduced_pipeline(pipeline)
     async with PipelineExecutor.from_pipeline_definition_dict(reduced, executor_catalog_path=CATALOG_PATH) as executor:
-        return await executor.execute(message)
+        return await executor.execute(items)
 
 
 async def _run_routing(pipeline: Dict[str, Any], data: Dict[str, Any]):
@@ -645,14 +640,6 @@ async def test_a_batch_is_routed_item_by_item(pipeline, sample_event):
     assert sorted(item.id.canonical_id for item in result.content) == sorted(categories)
     for item in result.content:
         assert _present_branches(pipeline, item) == BRANCHES_BY_CATEGORY[categories[item.id.canonical_id]], item.id.canonical_id
-
-
-async def test_a_single_item_is_routed_like_a_one_item_batch(pipeline, sample_event):
-    result = await _run_items(pipeline, _content({"event": sample_event, "triage": {"category": "endpoint"}}))
-
-    assert result.status == PipelineStatus.COMPLETED, result.error
-    assert len(result.content) == 1
-    assert _present_branches(pipeline, result.content[0]) == BRANCHES_BY_CATEGORY["endpoint"]
 
 
 async def test_the_run_follows_the_conditions_written_on_the_connection(pipeline, sample_event):

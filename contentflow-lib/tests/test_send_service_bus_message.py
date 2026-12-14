@@ -1,7 +1,5 @@
 """Unit tests for infra/scripts/send_service_bus_message.py.
 
-Team-readiness work item, task T010 (AC-10).
-
 The script is loaded from its file (it is not part of the library package). The Service Bus client
 and the credential are patched on the loaded module, so no test calls a real Azure endpoint. The
 message objects are the real SDK message class, built locally.
@@ -71,10 +69,10 @@ def _body(message) -> bytes:
 
 
 # ---------------------------------------------------------------------------
-# AC-10: one message with Microsoft Entra authentication
+# One message with Microsoft Entra authentication
 # ---------------------------------------------------------------------------
 
-def test_ac10_sends_one_message_with_the_properties_and_the_body_unchanged(script, sdk, event_file, capsys):
+def test_sends_one_message_with_the_properties_and_the_body_unchanged(script, sdk, event_file, capsys):
     exit_code = script.main(
         [
             "--namespace", NAMESPACE,
@@ -111,7 +109,7 @@ def test_ac10_sends_one_message_with_the_properties_and_the_body_unchanged(scrip
     sdk.credential.close.assert_called_once()
 
 
-def test_ac10_optional_properties_are_left_unset_and_the_message_id_is_generated(script, sdk, event_file):
+def test_optional_properties_are_left_unset_and_the_message_id_is_generated(script, sdk, event_file):
     assert script.main(["--namespace", NAMESPACE, "--queue", QUEUE, "--file", str(event_file)]) == 0
 
     (message,) = _sent(sdk)
@@ -120,7 +118,7 @@ def test_ac10_optional_properties_are_left_unset_and_the_message_id_is_generated
     uuid.UUID(message.message_id)  # a generated id is a UUID
 
 
-def test_ac10_a_byte_order_mark_is_not_sent(script, sdk, tmp_path):
+def test_a_byte_order_mark_is_not_sent(script, sdk, tmp_path):
     path = tmp_path / "bom.json"
     path.write_bytes(codecs.BOM_UTF8 + b'{"id": "EVT-2"}')
     assert script.main(["--namespace", NAMESPACE, "--queue", QUEUE, "--file", str(path)]) == 0
@@ -180,7 +178,7 @@ def test_unusable_namespaces_are_refused(script, sdk, event_file, bad):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("content", ["{not json", "", "   \n", '{"a": 1} trailing', "[1, 2"], ids=["garbage", "empty", "blank", "trailing", "truncated"])
-def test_ac10_invalid_json_exits_nonzero_and_sends_nothing(script, sdk, tmp_path, capsys, content):
+def test_invalid_json_exits_nonzero_and_sends_nothing(script, sdk, tmp_path, capsys, content):
     path = tmp_path / "bad.json"
     path.write_text(content, encoding="utf-8")
 
@@ -229,7 +227,7 @@ def test_usage_errors_exit_2_before_any_call(script, sdk, event_file, extra):
 # Dry run
 # ---------------------------------------------------------------------------
 
-def test_ac10_dry_run_prints_the_metadata_only_and_sends_nothing(script, sdk, event_file, capsys):
+def test_dry_run_prints_the_metadata_only_and_sends_nothing(script, sdk, event_file, capsys):
     exit_code = script.main(
         [
             "--queue", QUEUE,

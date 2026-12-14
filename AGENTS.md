@@ -25,17 +25,17 @@ Transform unstructured content (PDFs, Word docs, Excel files, web content, etc.)
 
 #### Core Framework & API
 - **Python**: 3.12+
-- **FastAPI**: 0.128.0 - Modern async web framework for REST API
-- **Uvicorn**: 0.40.0 - ASGI server with support for HTTP/2
-- **Pydantic**: 2.12+ - Data validation and settings management
+- **FastAPI**: 0.162.7 - Modern async web framework for REST API
+- **Uvicorn**: 0.55.0 - ASGI server with support for HTTP/2
+- **Pydantic**: 2.14+ - Data validation and settings management
 - **aiohttp/httpx**: Async HTTP clients for external service calls
 
 #### Azure SDK Integration
-- **azure-identity**: 1.25.1 - Managed identity and authentication
-- **azure-storage-blob**: 12.27.1 - Blob storage for content persistence
-- **azure-storage-queue**: 12.14.1 - Queue-based task distribution
-- **azure-cosmos**: 4.14.3 - NoSQL database for metadata and state
-- **azure-appconfiguration-provider**: 2.3.1 - Centralized configuration
+- **azure-identity**: 1.27.1 - Managed identity and authentication
+- **azure-storage-blob**: 12.31.1 - Blob storage for content persistence
+- **azure-storage-queue**: 12.18.2 - Queue-based task distribution
+- **azure-cosmos**: 4.17.1 - NoSQL database for metadata and state
+- **azure-appconfiguration-provider**: 2.5.1 - Centralized configuration
 
 #### Content Processing
 - **ContentFlow Library**: Custom pipeline orchestration engine
@@ -45,15 +45,14 @@ Transform unstructured content (PDFs, Word docs, Excel files, web content, etc.)
 ### Frontend (TypeScript/React)
 
 #### Core Framework
-- **React**: 18+ with TypeScript 5.8+
-- **Vite**: Modern build tool with HMR and optimized production builds
+- **React**: 19 with TypeScript 6
+- **Vite**: 8, modern build tool with HMR and optimized production builds
 - **Node.js**: 18+ runtime
 
 #### UI & Styling
 - **Shadcn/ui**: High-quality accessible component library
 - **Radix UI**: Unstyled, accessible component primitives
-- **Tailwind CSS**: Utility-first CSS framework
-- **PostCSS**: CSS processing and optimization
+- **Tailwind CSS**: 4, utility-first CSS framework (CSS-first configuration in `src/index.css`, `@tailwindcss/vite` plugin)
 
 #### State Management & Data
 - **TanStack Query (React Query)**: Server state management and caching
@@ -61,7 +60,7 @@ Transform unstructured content (PDFs, Word docs, Excel files, web content, etc.)
 - **Zod**: TypeScript-first schema validation
 
 #### Specialized Libraries
-- **ReactFlow**: Visual pipeline builder and graph visualization
+- **React Flow** (`@xyflow/react`): Visual pipeline builder and graph visualization
 - **Monaco Editor**: YAML/code editor with syntax highlighting
 - **js-yaml**: YAML parsing and serialization
 - **Lucide React**: Icon library
@@ -78,14 +77,14 @@ Transform unstructured content (PDFs, Word docs, Excel files, web content, etc.)
 - **Azure Application Insights**: Monitoring and diagnostics
 
 #### Infrastructure as Code
-- **Bicep**: Azure infrastructure templates
+- **Bicep** (default) or **Terraform**: Azure infrastructure templates (same architecture and azd variables)
 - **Azure Developer CLI (azd)**: Deployment orchestration
 - **Docker**: Container packaging for all services
 
-#### CI/CD & Tools
+#### Tools
 - **Git**: Version control
 - **Shell Scripts**: Deployment automation
-- **Azure AI Landing Zone**: Enterprise security and compliance framework
+- **Private networking**: Private endpoints, internal Container Apps environment, hub-and-spoke (created hub or existing Azure Landing Zone hub)
 
 ---
 
@@ -201,6 +200,8 @@ contentflow-lib/
     ├── 32-parallel-processing/
     ├── 44-conditional-routing/
     ├── 45-service-bus-connector/
+    ├── 46-foundry-agent/
+    ├── 47-event-triage/
     └── 99-assets/          # Sample documents and test data
 ```
 
@@ -208,11 +209,11 @@ contentflow-lib/
 
 #### Executors (40+ implementations)
 Categories include:
-- **Input**: Blob, Service Bus (`azure_service_bus_input`), file system, database readers
+- **Input**: Blob, file system, database readers
 - **Extraction**: PDF, Word, Excel, PowerPoint, image OCR
 - **AI Processing**: Embeddings, document intelligence, content analysis
 - **Transformation**: Chunking, splitting, field mapping, aggregation
-- **Output**: Blob writers, Service Bus publishers (`azure_service_bus_output`), database writers, API integrations
+- **Output**: Blob writers, database writers, API integrations
 - **Routing**: Conditional logic, parallel fan-out/fan-in
 - **Specialized**: Web scraping (Playwright), knowledge graphs
 
@@ -228,7 +229,6 @@ Categories include:
 - Azure AI Search connector
 - Azure Document Intelligence connector
 - Azure OpenAI connector
-- Azure Service Bus connector (queues and topic subscriptions in peek-lock mode, sender cache; Entra ID by default, optional connection string)
 
 ---
 
@@ -236,7 +236,7 @@ Categories include:
 
 **Purpose:** Modern web UI for visual pipeline building, vault management, and execution monitoring.
 
-**Technology:** React 18, TypeScript, Vite, Tailwind CSS, ReactFlow
+**Technology:** React 19, TypeScript, Vite, Tailwind CSS 4, React Flow (`@xyflow/react`)
 
 ```
 contentflow-web/
@@ -244,8 +244,6 @@ contentflow-web/
 ├── package.json             # npm dependencies and scripts
 ├── vite.config.ts          # Vite build configuration
 ├── tsconfig.json           # TypeScript configuration
-├── tailwind.config.ts      # Tailwind CSS configuration
-├── postcss.config.js       # PostCSS plugins
 ├── eslint.config.js        # ESLint rules
 ├── components.json         # Shadcn/ui configuration
 ├── Dockerfile
@@ -274,7 +272,7 @@ contentflow-web/
 ```
 
 **Key Features:**
-- **Pipeline Builder**: Visual drag-and-drop interface using ReactFlow
+- **Pipeline Builder**: Visual drag-and-drop interface using React Flow
 - **YAML Editor**: Monaco-based editor with syntax highlighting
 - **Template Gallery**: Pre-built pipeline templates
 - **Vault Management**: Document upload, organization, and browsing
@@ -329,7 +327,6 @@ contentflow-worker/
    - Query Cosmos DB for enabled pipelines
    - Execute input executors to discover content
    - Create processing tasks for discovered items
-   - Report each hand-off to the input executor (`acknowledge_batch`) and end each crawl (`end_crawl`), so queue-based inputs such as Service Bus settle messages only after the task is queued
    - Queue tasks for content workers
 
 **Processing Flow:**
@@ -345,7 +342,7 @@ Content Workers ← Poll Queue ← Process Content ← Update Status
 
 **Purpose:** Azure infrastructure definitions, deployment scripts, and configuration.
 
-**Technology:** Bicep, Azure CLI, Shell scripts
+**Technology:** Bicep or Terraform, Azure Developer CLI, Python hooks
 
 ```
 infra/
@@ -358,20 +355,22 @@ infra/
 │       ├── cosmos-db.bicep
 │       ├── storage.bicep
 │       ├── app-insights.bicep
-│       ├── service-bus.bicep      # Optional Service Bus connector (ENABLE_SERVICE_BUS)
 │       └── ...
-├── terraform/             # Standalone Terraform modules (azd deploys with Bicep)
-│   └── modules/service-bus/
+├── terraform/             # Terraform version (select in azure.yaml: provider terraform, path infra/terraform)
+│   ├── main.tf, network.tf, apps.tf, variables.tf, outputs.tf
+│   ├── main.tfvars.json   # azd variable mappings (same variables as main.parameters.json)
+│   └── modules/           # One module per Azure service
 └── scripts/               # Deployment and management scripts
-    ├── get-ailz-resources.sh      # Azure AI Landing Zone resource discovery
-    ├── post-deploy-api.sh         # API post-deployment configuration
-    ├── post-deploy-worker.sh      # Worker post-deployment configuration
-    └── ...
+    ├── deployment_prereqs.py      # preprovision: deployment mode validation, provider pin, jumpbox password
+    ├── entra_app_registrations.py # pre/postprovision: Entra app registrations
+    └── finalize_deployment.py     # postdeploy: first deployment re-provisions to apply replicas and probes
 ```
 
 **Deployment Modes:**
-1. **Basic Mode**: Standalone deployment for development/testing
-2. **Azure AI Landing Zone (AILZ)**: Enterprise deployment with security, compliance, and networking
+1. **Basic Mode** (`DEPLOYMENT_MODE=basic`): Public endpoints protected by Entra ID
+2. **Private Mode** (`DEPLOYMENT_MODE=private`): Workload VNet (created or existing) with private endpoints and an internal Container Apps environment; hub created (Bastion + Windows jumpbox) or an existing Azure Landing Zone hub reused
+
+Both modes support zone redundancy (`ENABLE_ZONE_REDUNDANCY`) and Container Apps authentication (`ENABLE_CONTAINER_APPS_AUTH`).
 
 **Provisioned Resources:**
 - Azure Container Apps (API, Worker, Web)
@@ -381,14 +380,13 @@ infra/
 - Azure Application Insights
 - Azure Container Registry
 - Azure Key Vault (optional)
-- Azure Service Bus (optional, `ENABLE_SERVICE_BUS`; Standard in basic mode, Premium with a private endpoint in AILZ mode)
 - Azure AI Services (Document Intelligence, OpenAI)
 
 **Deployment Process:**
 ```bash
 azd up  # One-command deployment
 ```
-1. Provision infrastructure (Bicep templates)
+1. Provision infrastructure (Bicep, or Terraform when selected in `azure.yaml`)
 2. Build container images
 3. Push to Azure Container Registry
 4. Deploy to Container Apps
@@ -553,7 +551,7 @@ Self-contained processing unit with:
 - **Add API Endpoint**: Create route in `contentflow-api/app/routers/`, add service logic
 - **Add UI Feature**: Create component in `contentflow-web/src/components/`, add route if needed
 - **Modify Pipeline**: Edit YAML in samples or through Web UI
-- **Add Azure Resource**: Update `infra/bicep/main.bicep` and parameter file
+- **Add Azure Resource or setting**: Update both `infra/bicep` (main.bicep, main.parameters.json) and `infra/terraform` (main.tf/network.tf/apps.tf, variables.tf, main.tfvars.json)
 
 ---
 

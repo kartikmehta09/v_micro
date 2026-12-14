@@ -89,10 +89,10 @@ async def _crawl_all(executor):
 
 
 # ---------------------------------------------------------------------------
-# AC-01: mapping and completion after hand-off
+# Mapping and completion after hand-off
 # ---------------------------------------------------------------------------
 
-async def test_ac01_crawl_maps_message_to_content():
+async def test_crawl_maps_message_to_content():
     """A message becomes a Content item with its body and Service Bus metadata."""
     enqueued = datetime(2026, 11, 10, 12, 0, tzinfo=timezone.utc)
     with_id = FakeMessage(
@@ -141,7 +141,7 @@ async def test_ac01_crawl_maps_message_to_content():
     receiver.receive_messages.assert_any_await(max_message_count=2, max_wait_time=5.0)
 
 
-async def test_ac01_acknowledge_success_completes_messages():
+async def test_acknowledge_success_completes_messages():
     """A message is completed only after the worker reports a successful hand-off."""
     message = _json_message({"a": 1})
     receiver = _make_receiver([[message], []])
@@ -165,7 +165,7 @@ async def test_ac01_acknowledge_success_completes_messages():
     executor.connector.cleanup.assert_awaited_once()
 
 
-async def test_ac01_complete_failure_is_contained():
+async def test_complete_failure_is_contained():
     """A failing complete call does not abort acknowledgment of the other messages."""
     first = _json_message({"a": 1}, message_id="m1", sequence_number=1)
     second = _json_message({"a": 2}, message_id="m2", sequence_number=2)
@@ -190,10 +190,10 @@ async def test_ac01_complete_failure_is_contained():
 
 
 # ---------------------------------------------------------------------------
-# AC-02: abandon on failure and at the end of the crawl
+# Abandon on failure and at the end of the crawl
 # ---------------------------------------------------------------------------
 
-async def test_ac02_acknowledge_failure_abandons_messages():
+async def test_acknowledge_failure_abandons_messages():
     """A failed hand-off abandons the message so Service Bus redelivers it."""
     message = _json_message({"a": 1})
     receiver = _make_receiver([[message], []])
@@ -213,7 +213,7 @@ async def test_ac02_acknowledge_failure_abandons_messages():
     receiver.abandon_message.assert_awaited_once()
 
 
-async def test_ac02_end_crawl_abandons_pending_messages():
+async def test_end_crawl_abandons_pending_messages():
     """Messages not acknowledged when the crawl ends are abandoned and resources are released."""
     message = _json_message({"a": 1})
     receiver = _make_receiver([[message], []])
@@ -238,10 +238,10 @@ async def test_ac02_end_crawl_abandons_pending_messages():
 
 
 # ---------------------------------------------------------------------------
-# AC-03: invalid messages are dead-lettered
+# Invalid messages are dead-lettered
 # ---------------------------------------------------------------------------
 
-async def test_ac03_invalid_json_is_dead_lettered():
+async def test_invalid_json_is_dead_lettered():
     """A body that is not JSON is dead-lettered when JSON is required; valid messages still flow."""
     invalid = FakeMessage("this is not json", message_id="bad")
     valid = _json_message({"ok": True}, message_id="good")
@@ -260,7 +260,7 @@ async def test_ac03_invalid_json_is_dead_lettered():
     receiver.abandon_message.assert_not_awaited()
 
 
-async def test_ac03_disallowed_blob_account_is_dead_lettered():
+async def test_disallowed_blob_account_is_dead_lettered():
     """A blob reference to a storage account other than the allowed one is dead-lettered."""
     message = _json_message(
         {"data": {"url": "https://other.blob.core.windows.net/docs/file.pdf"}}, message_id="m"
@@ -283,16 +283,16 @@ async def test_ac03_disallowed_blob_account_is_dead_lettered():
 
 
 # ---------------------------------------------------------------------------
-# AC-03: robustness and blob reference validation
+# Robustness and blob reference validation
 # ---------------------------------------------------------------------------
 
-async def test_ac03_blob_reference_requires_allowed_account():
+async def test_blob_reference_requires_allowed_account():
     """A blob reference field without the allowed storage account is rejected at init."""
     with pytest.raises(ValueError, match="allowed_blob_storage_account"):
         _make_executor(_make_receiver(), blob_reference_field="data.url")
 
 
-async def test_ac03_blob_reference_validation_rules():
+async def test_blob_reference_validation_rules():
     """The host must be <account>.blob.<suffix>; explicit accounts must match the allowed account."""
     bodies = {
         "bad-host": {"u": "https://stacct.blob./docs/f.pdf"},
@@ -319,7 +319,7 @@ async def test_ac03_blob_reference_validation_rules():
     assert receiver.dead_letter_message.await_count == len(bodies)
 
 
-async def test_ac03_mapping_error_is_dead_lettered():
+async def test_mapping_error_is_dead_lettered():
     """An unexpected mapping error dead-letters that message without aborting the crawl."""
     broken = _json_message({"a": 1}, message_id="broken")
     fine = _json_message({"a": 2}, message_id="fine")
@@ -348,10 +348,10 @@ async def test_ac03_mapping_error_is_dead_lettered():
 
 
 # ---------------------------------------------------------------------------
-# AC-04: blob references map the content identifier
+# Blob references map the content identifier
 # ---------------------------------------------------------------------------
 
-async def test_ac04_blob_reference_url_maps_identifier():
+async def test_blob_reference_url_maps_identifier():
     """A blob URL in the body sets container, path and filename on the identifier."""
     message = _json_message(
         {"data": {"url": "https://stacct.blob.core.windows.net/docs/folder/my%20file.pdf"}},
@@ -383,7 +383,7 @@ async def test_ac04_blob_reference_url_maps_identifier():
     receiver.dead_letter_message.assert_not_awaited()
 
 
-async def test_ac04_blob_reference_object_maps_identifier():
+async def test_blob_reference_object_maps_identifier():
     """An object with container and path sets the identifier; the allowed account fills a missing one."""
     message = _json_message({"file": {"container": "inbox", "path": "a/b/report.docx"}}, message_id="m")
     receiver = _make_receiver([[message], []])
@@ -413,10 +413,10 @@ async def test_ac04_blob_reference_object_maps_identifier():
 
 
 # ---------------------------------------------------------------------------
-# AC-05: topic subscription
+# Topic subscription
 # ---------------------------------------------------------------------------
 
-async def test_ac05_topic_subscription_receiver():
+async def test_topic_subscription_receiver():
     """A topic subscription source opens a subscription receiver and labels the source."""
     message = _json_message({"a": 1}, message_id="t1")
     receiver = _make_receiver([[message], []])
@@ -444,10 +444,10 @@ async def test_ac05_topic_subscription_receiver():
 
 
 # ---------------------------------------------------------------------------
-# AC-06: empty source
+# Empty source
 # ---------------------------------------------------------------------------
 
-async def test_ac06_empty_source_yields_nothing():
+async def test_empty_source_yields_nothing():
     """An empty queue yields no batches and releases the receiver."""
     receiver = _make_receiver([[]])
     executor = _make_executor(receiver)
@@ -463,10 +463,10 @@ async def test_ac06_empty_source_yields_nothing():
 
 
 # ---------------------------------------------------------------------------
-# AC-07: in-process runs peek without settling
+# In-process runs peek without settling
 # ---------------------------------------------------------------------------
 
-async def test_ac07_process_input_peeks_without_settling():
+async def test_process_input_peeks_without_settling():
     """process_input peeks messages, marks them as peeked, and never settles or receives them."""
     peeked = [_json_message({"a": 1}, message_id="p1"), FakeMessage("not json", message_id="p2")]
     receiver = _make_receiver(peeked=peeked)
@@ -485,7 +485,7 @@ async def test_ac07_process_input_peeks_without_settling():
     executor.connector.cleanup.assert_awaited_once()
 
 
-async def test_ac07_peek_skips_message_that_fails_mapping():
+async def test_peek_skips_message_that_fails_mapping():
     """A peeked message whose mapping raises is skipped; the others are returned and nothing is settled."""
     broken = _json_message({"a": 1}, message_id="broken")
     fine = _json_message({"a": 2}, message_id="fine")
@@ -1197,3 +1197,97 @@ async def test_checks_ac09_no_keys_in_description_or_logs(caplog, schema, body, 
     assert _KEY not in caplog.text
     for record in caplog.records:
         assert _KEY not in record.getMessage()
+
+
+# ---------------------------------------------------------------------------
+# Idempotent intake: the key of each message
+# ---------------------------------------------------------------------------
+
+async def test_idempotency_key_defaults_to_the_message_id():
+    """Without key fields, the key is the message ID (or the sequence-number id when there is none)."""
+    with_id = _json_message({"x": 1}, message_id="m-1")
+    without_id = _json_message({"x": 2}, message_id=None, sequence_number=9)
+    receiver = _make_receiver([[with_id, without_id], []])
+    executor = _make_executor(receiver, batch_size=2)
+
+    first, second = (await _crawl_all(executor))[0]
+
+    assert executor.idempotency_key(first) == "message:m-1"
+    assert executor.idempotency_key(second) == "message:sb-9"
+    assert first.data["service_bus"]["idempotency_key"] == "message:m-1"
+    assert executor.idempotency_lease_seconds == 3600
+    assert executor.idempotency_retention_seconds == 604800
+
+
+async def test_idempotency_key_fields_form_a_business_key():
+    """Messages with new message IDs but the same key field values share a key; other values do not."""
+    event = {"event": {"id": "E-1", "last_modified": "2026-01-01T00:00:00Z"}, "note": "first"}
+    resent = {"event": {"id": "E-1", "last_modified": "2026-01-01T00:00:00Z"}, "note": "second"}
+    changed = {"event": {"id": "E-1", "last_modified": "2026-01-02T00:00:00Z"}, "note": "third"}
+    messages = [_json_message(event, message_id="a"), _json_message(resent, message_id="b"),
+                _json_message(changed, message_id="c")]
+    receiver = _make_receiver([messages, []])
+    executor = _make_executor(
+        receiver, batch_size=3, idempotency_key_fields="event.id, event.last_modified",
+        idempotency_lease_seconds=120, idempotency_retention_seconds=86400,
+    )
+
+    first, second, third = (await _crawl_all(executor))[0]
+
+    assert executor.idempotency_key(first) == executor.idempotency_key(second)
+    assert executor.idempotency_key(first) == 'fields:["E-1","2026-01-01T00:00:00Z"]'
+    assert executor.idempotency_key(third) != executor.idempotency_key(first)
+    assert (executor.idempotency_lease_seconds, executor.idempotency_retention_seconds) == (120, 86400)
+
+
+async def test_message_without_an_idempotency_key_field_is_dead_lettered():
+    """A missing or empty key field fails the content checks, naming the path only."""
+    message = _json_message({"event": {"id": "", "note": _SENTINEL}}, message_id="k1")
+
+    receiver, _, yielded = await _crawl_with([message], idempotency_key_fields=["event.id"])
+
+    assert yielded == []
+    kwargs = _dead_letter_call(receiver).kwargs
+    assert kwargs["reason"] == "ContentValidationFailed"
+    assert "idempotency key field: event.id" in kwargs["error_description"]
+    assert _SENTINEL not in kwargs["error_description"]
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"idempotency_key_fields": ["event..id"]},
+        {"idempotency_key_fields": 5},
+        {"idempotency_lease_seconds": 0},
+        {"idempotency_retention_seconds": -1},
+        {"idempotency_lease_seconds": "soon"},
+        {"idempotency_retention_seconds": 1.5},
+        {"idempotency_lease_seconds": True},
+    ],
+)
+async def test_invalid_idempotency_settings_fail_init(settings):
+    with pytest.raises(ValueError):
+        _make_executor(_make_receiver(), **settings)
+
+
+async def test_other_inputs_return_no_idempotency_key():
+    """The base input executor returns no key, so other inputs keep their behavior."""
+    from contentflow.executors.input_executor import InputExecutor
+    from contentflow.models import Content, ContentIdentifier
+
+    content = Content(id=ContentIdentifier(canonical_id="c", unique_id="c"), data={})
+    assert InputExecutor.idempotency_key(None, content) is None
+
+
+async def test_catalog_declares_idempotency_settings():
+    info = ExecutorRegistry.load_default_catalog().get_executor_info("azure_service_bus_input")
+    fields = info.settings_schema["idempotency_key_fields"]
+    lease = info.settings_schema["idempotency_lease_seconds"]
+    retention = info.settings_schema["idempotency_retention_seconds"]
+
+    assert fields.type == "array" and fields.default is None
+    assert (lease.type, lease.default) == ("integer", 3600)
+    assert (retention.type, retention.default) == ("integer", 604800)
+    executor = _make_executor(_make_receiver())
+    assert executor.idempotency_lease_seconds == lease.default
+    assert executor.idempotency_retention_seconds == retention.default

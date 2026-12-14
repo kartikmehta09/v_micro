@@ -1,18 +1,17 @@
-# Event triage pipeline (customer-neutral sample)
+# Event triage pipeline (sample)
 #
-# Pattern: Service Bus event -> dedup claim -> classifier agent -> conditional evidence branches
+# Pattern: Service Bus event -> classifier agent -> conditional evidence branches
 # (one baseline branch that always runs, three branches gated by the category) -> join -> one
-# evidence block -> assessment agent -> deterministic confidence guard -> Service Bus result
-# -> dedup complete.
+# evidence block -> assessment agent -> deterministic confidence guard -> Service Bus result.
 #
 # Routing is written once, on the connection that leaves the classifier (the "classify" edge
-# below): a conditional_parallel edge whose targets carry a "condition" each, and every item goes
-# to every target whose condition it meets. The baseline target has no condition, so it receives
-# every item. Steps inside a branch have no condition of their own: they only see routed items.
-# A branch that gets no item receives an empty "not routed" batch that its steps pass on without
-# processing; the join ignores those batches, so it still fires and merges only the routed items.
-# The designer shows each condition as a label on its connection (double-click a connection to
-# edit it). See README.md.
+# below): a conditional edge whose targets carry a "condition" each, and every item goes to every
+# target whose condition it meets. The baseline target has no condition, so it receives every
+# item. Steps inside a branch have no condition of their own: they only see routed items. Every
+# target receives a list, possibly empty; the steps of a branch that got no item pass the empty
+# list on without processing it, so the join still fires and merges only the routed items.
+# The designer shows each condition as a dashed, labelled connection; edit conditions in its YAML
+# view. See README.md.
 #
 # Every address and identifier comes from an environment variable. The http_request step only
 # resolves a setting that is a WHOLE ${ENV_VAR}; a placeholder inside a longer string is rejected,
@@ -22,7 +21,8 @@
 # http_request sends a mapped field as it is. Quotes and backslashes of event values are
 # escaped in the templates. The queries are illustrative: adapt tables, fields, and windows.
 #
-# Publish with infra/scripts/publish_pipeline.py (see README.md).
+# Save it through the web UI or the API, have a different identity approve the revision, then
+# create a vault bound to it (see README.md).
 
 pipeline:
   name: event_triage
@@ -43,9 +43,13 @@ pipeline:
         parse_json_body: true
         require_json_body: true        # dead-letter messages that are not JSON
         body_field: "event"            # the message body becomes data.event
+        # Each event version is triaged once: the worker claims this key (paths in the message body)
+        # before it starts a run, so a resend with a new message ID is completed as a duplicate.
+        # An updated event (new last_modified) is a new key and is triaged again.
+        idempotency_key_fields: ["id", "last_modified"]
         # Content checks: a message that fails them is dead-lettered (ContentValidationFailed)
         # and never starts an execution. The dead-letter description lists locations, not values.
-        required_fields: ["id", "last_modified", "title", "description"]
+        required_fields: ["id", "title", "description"]
         json_schema:
           type: object
           required: [id, last_modified, title, description, severity]
@@ -62,23 +66,6 @@ pipeline:
               maxItems: 20
               items: {type: string, maxLength: 45}
           additionalProperties: true
-
-    # Claim the event before any side effect. The same id with the same last-modified time is
-    # processed once; a changed last-modified time is a new key. Duplicates leave the pipeline.
-    # lease_seconds must be longer than the claim-to-complete time and, with the receive delay,
-    # shorter than the worker's queue visibility timeout (300 s by default).
-    - id: dedup_claim
-      type: cosmos_db_dedup
-      settings:
-        operation: claim
-        key_fields: ["event.id", "event.last_modified"]
-        key_prefix: "event-triage"
-        cosmos_endpoint: "${COSMOS_ENDPOINT}"
-        cosmos_database: "${COSMOS_DATABASE}"
-        cosmos_container: "${COSMOS_DEDUP_CONTAINER}"
-        lease_seconds: 240
-        on_duplicate: drop
-        output_field: dedup
 
     # ---------------------------------------------------------------- classifier
     # A classifier failure must not stop the triage: the failure is recorded in triage_run, data.triage
@@ -240,8 +227,7 @@ pipeline:
     # ---------------------------------------------------------------- join
     # Merges the branch copies by content id. Each branch writes its own top-level fields, so the
     # merge keeps all of them. The join waits for the end of every branch (a branch that got no
-    # item passes a not-routed batch on, so it still arrives); it merges the routed items and
-    # ignores the not-routed batches.
+    # item passes its empty list on, so it still arrives) and merges the routed items.
     - id: join
       type: fan_in_aggregator
 
@@ -308,10 +294,10 @@ pipeline:
         timeout_seconds: 90
         max_retries: 2
         timeout_secs: 240
-        # A failed assessment fails the run: no result message is sent and the dedup claim is never
-        # completed (it expires after lease_seconds). The Service Bus message is NOT redelivered:
+        # A failed assessment fails the run: no result message is sent. The Service Bus message is NOT redelivered:
         # the source worker completes it as soon as it queues the processing task, and the
-        # processing worker treats a run that ends "failed" as done and deletes the task (no retry).
+        # processing worker treats a run that ends "failed" as final (no retry).
+        # The failed run releases the event's idempotency key, so the producer can send the event again.
         # Alert on failed executions, or set continue_on_error: true and add steps that publish an
         # "assessment unavailable" result (see README.md, design notes).
         continue_on_error: false
@@ -324,7 +310,7 @@ pipeline:
         output_field: assessment.confidence
         template: "{% if assessment.missing_evidence and assessment.confidence == 'High' %}Medium{% else %}{{ assessment.confidence }}{% endif %}"
 
-    # ---------------------------------------------------------------- result and completion
+    # ---------------------------------------------------------------- result
     - id: publish
       type: azure_service_bus_output
       settings:
@@ -334,36 +320,24 @@ pipeline:
         message_format: "json"
         content_field: "assessment"                          # send the assessment only
         correlation_id_field: "event.id"                     # the event id correlates result and event
-        # The message ID is the dedup key hash (a fixed-length SHA-256 hex string written by dedup_claim
-        # to data.dedup.key_hash): it is the same for the same event id and last-modified time, and it
-        # always fits the Service Bus limit of 128 characters. The event id is the correlation id.
-        message_id_template: "{dedup.key_hash}"
+        # The result message ID is the input message ID (the item's id.unique_id): a repeated run of the
+        # same message produces the same ID, which the output queue's duplicate detection discards, and
+        # it always fits the Service Bus limit of 128 characters. The event id is the correlation id.
+        message_id_template: "{id.unique_id}"
         subject_template: "{assessment.decision}"
         application_property_fields: "event.id,event.severity"
         application_properties:
           produced_by: "contentflow-event-triage"
         time_to_live_seconds: 86400
 
-    # Complete the claim only after the result message was sent.
-    - id: dedup_complete
-      type: cosmos_db_dedup
-      settings:
-        operation: complete
-        condition: "summary_data.service_bus_output.status == 'sent'"
-        cosmos_endpoint: "${COSMOS_ENDPOINT}"
-        cosmos_database: "${COSMOS_DATABASE}"
-        cosmos_container: "${COSMOS_DEDUP_CONTAINER}"
-        output_field: dedup
-
   edges:
-    - {from: receive, to: dedup_claim}
-    - {from: dedup_claim, to: classify}
+    - {from: receive, to: classify}
 
-    # Routing: ONE conditional edge from the classifier. type: conditional_parallel sends each item
-    # to every target whose condition it meets; a target without a condition (the baseline)
-    # receives every item. A missing field (no data.triage when the classifier failed) makes a
-    # condition false, so an unclassified event reaches the baseline branch only. Each condition
-    # is written once here, not on the steps of its branch.
+    # Routing: ONE conditional edge from the classifier. Each item goes to every target whose
+    # condition it meets; a target without a condition (the baseline) receives every item. A
+    # missing field (no data.triage when the classifier failed) makes a condition false, so an
+    # unclassified event reaches the baseline branch only. Each condition is written once here,
+    # not on the steps of its branch.
     - from: classify
       to:
         - target: baseline_build_query
@@ -373,7 +347,7 @@ pipeline:
           condition: "data.triage.category == 'mailbox' and data.event.user is_not_empty"
         - target: endpoint_build_query
           condition: "data.triage.category == 'endpoint' and data.event.hostname is_not_empty"
-      type: conditional_parallel
+      type: conditional
 
     - {from: baseline_build_query, to: baseline_lookup}
     - {from: identity_build_filter, to: identity_user_lookup}
@@ -391,4 +365,3 @@ pipeline:
     - {from: build_evidence, to: assess}
     - {from: assess, to: confidence_guard}
     - {from: confidence_guard, to: publish}
-    - {from: publish, to: dedup_complete}

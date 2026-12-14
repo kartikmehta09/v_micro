@@ -10,7 +10,7 @@
 
 name: event-assessment
 description: Decides whether a security event needs escalation, from the event and its collected evidence
-model: gpt-4.1          # model deployment name, or "<connection>/<deployment>" for a connected resource
+model: gpt-6.1-sol          # model deployment name (a ContentFlow deployment: AZURE_OPENAI_DEPLOYMENT_NAME), or "<connection>/<deployment>" for a connected resource
 
 instructions: |
   You assess one security event and decide whether it must be escalated to a human analyst.

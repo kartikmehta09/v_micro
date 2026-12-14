@@ -11,7 +11,7 @@ from contentflow.executors.input_executor import InputExecutor
 
 
 # ---------------------------------------------------------------------------
-# AC-10: namespace normalization, environment substitution, credential validation
+# Namespace normalization, environment substitution, credential validation
 # ---------------------------------------------------------------------------
 
 NAMESPACE_FORMS = [
@@ -24,7 +24,7 @@ NAMESPACE_FORMS = [
 ]
 
 
-def test_ac10_namespace_normalization_and_env_substitution(monkeypatch):
+def test_namespace_normalization_and_env_substitution(monkeypatch):
     """Namespace names, host names and endpoints normalize to one host name; ${ENV} is resolved."""
     for value in NAMESPACE_FORMS:
         assert normalize_namespace(value) == "contoso.servicebus.windows.net"
@@ -40,7 +40,7 @@ def test_ac10_namespace_normalization_and_env_substitution(monkeypatch):
         assert from_env.fully_qualified_namespace == "contoso.servicebus.windows.net"
 
 
-def test_ac10_credential_validation(monkeypatch):
+def test_credential_validation(monkeypatch):
     """Unsupported or incomplete credential and transport settings are rejected at construction."""
     namespace = {"fully_qualified_namespace": "contoso"}
 
@@ -80,7 +80,7 @@ def test_ac10_credential_validation(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# AC-17: the new InputExecutor hooks do nothing by default
+# The InputExecutor settlement hooks do nothing by default
 # ---------------------------------------------------------------------------
 
 class _MinimalInput(InputExecutor):
@@ -92,7 +92,7 @@ class _MinimalInput(InputExecutor):
 
 
 @pytest.mark.asyncio
-async def test_ac17_input_executor_hooks_are_noop():
+async def test_input_executor_hooks_are_noop():
     """An input executor that does not override the hooks is unaffected by them."""
     executor = _MinimalInput(id="minimal", settings={})
 
@@ -102,10 +102,10 @@ async def test_ac17_input_executor_hooks_are_noop():
 
 
 # ---------------------------------------------------------------------------
-# AC-10: catalog entries
+# Catalog entries
 # ---------------------------------------------------------------------------
 
-def test_ac10_catalog_entries_load():
+def test_catalog_entries_load():
     """Both Service Bus executors are present in the default catalog with their categories."""
     registry = ExecutorRegistry.load_default_catalog()
 

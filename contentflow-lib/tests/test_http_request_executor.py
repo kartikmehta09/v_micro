@@ -38,7 +38,7 @@ RESULT_KEYS = {"status", "http_status", "body", "error", "elapsed_ms"}
 
 
 # ---------------------------------------------------------------------------
-# Helpers (T001)
+# Helpers
 # ---------------------------------------------------------------------------
 
 def _make_content(data: Optional[dict] = None, canonical_id: str = "test-item") -> Content:
@@ -240,13 +240,13 @@ def _closed_loopback_port() -> int:
 
 
 def test_helpers_collect_and_build_executor(fake_time):
-    """T001 smoke check: the helpers build a valid executor."""
+    """Smoke check: the helpers build a valid executor."""
     executor = _make_executor(fake_time)
     assert executor.id == "http_test"
 
 
 # ---------------------------------------------------------------------------
-# AC-22 — invalid configuration rejected (T002)
+# Invalid configuration rejected
 # ---------------------------------------------------------------------------
 
 _SECRET = "SECRETVALUE"
@@ -285,7 +285,7 @@ INVALID_CONFIGS = [
     "overrides,setting,forbidden",
     [pytest.param(o, s, f, id=i) for i, o, s, f in INVALID_CONFIGS],
 )
-def test_ac22_invalid_configuration_rejected(overrides, setting, forbidden):
+def test_invalid_configuration_rejected(overrides, setting, forbidden):
     with pytest.raises(ValueError) as excinfo:
         HttpRequestExecutor(id="http_test", settings=_settings(**overrides))
     message = str(excinfo.value)
@@ -310,15 +310,15 @@ def test_ac22_invalid_configuration_rejected(overrides, setting, forbidden):
         {"continue_on_error": False, "fail_pipeline_on_error": True},
     ],
 )
-def test_ac22_valid_configurations_accepted(overrides):
+def test_valid_configurations_accepted(overrides):
     HttpRequestExecutor(id="http_test", settings=_settings(**overrides))
 
 
 # ---------------------------------------------------------------------------
-# AC-23 — resources released (T002)
+# Resources released
 # ---------------------------------------------------------------------------
 
-async def test_ac23_resources_released_after_run(local_endpoint, fake_credential, fake_time):
+async def test_resources_released_after_run(local_endpoint, fake_credential, fake_time):
     events = local_endpoint.events
     executor = _make_executor(fake_time, url=local_endpoint.url("/run"))
     original_send = executor._send_once
@@ -350,7 +350,7 @@ async def test_ac23_resources_released_after_run(local_endpoint, fake_credential
     assert module._RESOURCES.get() is None
 
 
-async def test_ac23_failing_batch_waits_for_in_flight_item_then_raises(local_endpoint, fake_credential, fake_time):
+async def test_failing_batch_waits_for_in_flight_item_then_raises(local_endpoint, fake_credential, fake_time):
     events = local_endpoint.events
 
     async def answer(seen: Seen) -> Reply:
@@ -400,7 +400,7 @@ async def test_ac23_failing_batch_waits_for_in_flight_item_then_raises(local_end
     assert str(excinfo.value) == "HTTP 400"
 
 
-async def test_ac23_resources_closed_when_every_item_fails_fast(local_endpoint, fake_credential, fake_time):
+async def test_resources_closed_when_every_item_fails_fast(local_endpoint, fake_credential, fake_time):
     local_endpoint.script("/run", Reply(500, text="boom"))
     executor = _make_executor(fake_time, url=local_endpoint.url("/run"), max_retries=0)
     await _run(executor, [_make_content({"a": 1})])
@@ -409,10 +409,10 @@ async def test_ac23_resources_closed_when_every_item_fails_fast(local_endpoint, 
 
 
 # ---------------------------------------------------------------------------
-# Scenario 1 — call per item and store the response (T004)
+# Call per item and store the response
 # ---------------------------------------------------------------------------
 
-async def test_ac01_managed_identity_bearer_token_for_scope(local_endpoint, fake_credential, fake_time):
+async def test_managed_identity_bearer_token_for_scope(local_endpoint, fake_credential, fake_time):
     executor = _make_executor(fake_time, url=local_endpoint.url("/run"))
     content = _make_content({"a": 1})
 
@@ -424,7 +424,7 @@ async def test_ac01_managed_identity_bearer_token_for_scope(local_endpoint, fake
     fake_credential.close.assert_awaited_once()
 
 
-async def test_ac01_token_cached_per_batch_and_refreshed_near_expiry(local_endpoint, fake_credential, fake_time):
+async def test_token_cached_per_batch_and_refreshed_near_expiry(local_endpoint, fake_credential, fake_time):
     executor = _make_executor(fake_time, url=local_endpoint.url("/run"), max_concurrent=1)
 
     await _run(executor, [_make_content({"n": 1}, "a"), _make_content({"n": 2}, "b")])
@@ -441,7 +441,7 @@ async def test_ac01_token_cached_per_batch_and_refreshed_near_expiry(local_endpo
     assert len(fake_credential.scopes) == 2
 
 
-async def test_ac02_auth_none_sends_static_headers_without_token(local_endpoint, fake_credential, fake_time, monkeypatch):
+async def test_auth_none_sends_static_headers_without_token(local_endpoint, fake_credential, fake_time, monkeypatch):
     monkeypatch.setenv("HTTP_TEST_HEADER_VALUE", "value-from-environment")
     executor = _make_executor(
         fake_time,
@@ -461,7 +461,7 @@ async def test_ac02_auth_none_sends_static_headers_without_token(local_endpoint,
     fake_credential.factory.assert_not_called()
 
 
-async def test_ac03_body_from_mapping_and_static_omits_missing(local_endpoint, fake_credential, fake_time, monkeypatch):
+async def test_body_from_mapping_and_static_omits_missing(local_endpoint, fake_credential, fake_time, monkeypatch):
     monkeypatch.setenv("HTTP_TEST_STATIC_VALUE", "static-from-environment")
     executor = _make_executor(
         fake_time,
@@ -492,7 +492,7 @@ async def test_edge_item_without_data_still_calls(local_endpoint, fake_credentia
     assert _record(content)["status"] == "succeeded"
 
 
-async def test_ac04_missing_paths_sent_as_null_when_enabled(local_endpoint, fake_credential, fake_time):
+async def test_missing_paths_sent_as_null_when_enabled(local_endpoint, fake_credential, fake_time):
     executor = _make_executor(
         fake_time,
         url=local_endpoint.url("/run"),
@@ -510,7 +510,7 @@ async def test_ac04_missing_paths_sent_as_null_when_enabled(local_endpoint, fake
     }
 
 
-async def test_ac05_query_mapping_adds_query_parameters(local_endpoint, fake_credential, fake_time):
+async def test_query_mapping_adds_query_parameters(local_endpoint, fake_credential, fake_time):
     executor = _make_executor(
         fake_time,
         url=local_endpoint.url("/run?existing=1"),
@@ -543,7 +543,7 @@ async def test_ac05_query_mapping_adds_query_parameters(local_endpoint, fake_cre
     assert seen.body is None  # no body configured
 
 
-async def test_ac06_json_2xx_response_stored(local_endpoint, fake_credential, fake_time):
+async def test_json_2xx_response_stored(local_endpoint, fake_credential, fake_time):
     local_endpoint.script("/run", Reply(200, json_body={"verdict": "ok", "items": [1, 2]}))
     executor = _make_executor(fake_time, url=local_endpoint.url("/run"))
     content = _make_content({"a": 1})
@@ -560,7 +560,7 @@ async def test_ac06_json_2xx_response_stored(local_endpoint, fake_credential, fa
     assert isinstance(record["elapsed_ms"], int) and record["elapsed_ms"] >= 0
 
 
-async def test_ac06_custom_output_field_and_only_that_field_written(local_endpoint, fake_credential, fake_time):
+async def test_custom_output_field_and_only_that_field_written(local_endpoint, fake_credential, fake_time):
     executor = _make_executor(fake_time, url=local_endpoint.url("/run"), output_field="triage_result")
     content = _make_content({"a": 1})
 
@@ -570,7 +570,7 @@ async def test_ac06_custom_output_field_and_only_that_field_written(local_endpoi
     assert set(content.data["triage_result"]) == RESULT_KEYS
 
 
-async def test_ac07_text_and_empty_responses_stored(local_endpoint, fake_credential, fake_time):
+async def test_text_and_empty_responses_stored(local_endpoint, fake_credential, fake_time):
     local_endpoint.script("/text", Reply(200, text="plain text answer"))
     local_endpoint.script("/empty", Reply(204))
     local_endpoint.script("/badjson", Reply(200, text="{not json", headers={"Content-Type": "application/json"}))
@@ -586,7 +586,7 @@ async def test_ac07_text_and_empty_responses_stored(local_endpoint, fake_credent
     assert (_record(bad_item)["status"], _record(bad_item)["body"]) == ("succeeded", "{not json")
 
 
-async def test_ac08_response_path_extracts_value(local_endpoint, fake_credential, fake_time):
+async def test_response_path_extracts_value(local_endpoint, fake_credential, fake_time):
     local_endpoint.script("/run", Reply(200, json_body={"a": {"b": {"verdict": "ok"}, "c": 1}, "z": 0}))
     executor = _make_executor(fake_time, url=local_endpoint.url("/run"), response_path="a.b")
     content = _make_content({})
@@ -608,7 +608,7 @@ async def test_ac08_response_path_extracts_value(local_endpoint, fake_credential
     ],
     ids=["missing_key", "path_through_scalar", "non_json_body", "empty_body"],
 )
-async def test_ac08_response_path_missing_gives_failed_result(local_endpoint, fake_credential, fake_time, reply):
+async def test_response_path_missing_gives_failed_result(local_endpoint, fake_credential, fake_time, reply):
     local_endpoint.script("/run", reply)
     executor = _make_executor(fake_time, url=local_endpoint.url("/run"), response_path="a.b")
     content = _make_content({})
@@ -622,7 +622,7 @@ async def test_ac08_response_path_missing_gives_failed_result(local_endpoint, fa
     assert record["body"] == (reply.json_body if reply.json_body is not None else reply.text)
 
 
-async def test_ac20_condition_not_met_passes_item_unchanged(local_endpoint, fake_credential, fake_time):
+async def test_condition_not_met_passes_item_unchanged(local_endpoint, fake_credential, fake_time):
     executor = _make_executor(fake_time, url=local_endpoint.url("/run"), condition="data.run == true")
     skipped = _make_content({"run": False}, "skipped")
     ctx = MagicMock()
@@ -647,10 +647,10 @@ async def test_ac20_condition_not_met_passes_item_unchanged(local_endpoint, fake
 
 
 # ---------------------------------------------------------------------------
-# Scenario 3 — transient failures, time budget, error propagation (T006)
+# Transient failures, time budget, error propagation
 # ---------------------------------------------------------------------------
 
-async def test_ac14_redirect_not_followed(local_endpoint, fake_credential, fake_time):
+async def test_redirect_not_followed(local_endpoint, fake_credential, fake_time):
     local_endpoint.script("/run", Reply(302, headers={"Location": "/elsewhere"}))
     executor = _make_executor(fake_time, url=local_endpoint.url("/run"))
     content = _make_content({})
@@ -665,7 +665,7 @@ async def test_ac14_redirect_not_followed(local_endpoint, fake_credential, fake_
     assert fake_time.sleeps == []
 
 
-async def test_ac15_429_and_5xx_retried_then_succeeded(local_endpoint, fake_credential, fake_time):
+async def test_429_and_5xx_retried_then_succeeded(local_endpoint, fake_credential, fake_time):
     local_endpoint.script(
         "/run",
         Reply(429, text="slow down", headers={"Retry-After": "3"}),
@@ -685,7 +685,7 @@ async def test_ac15_429_and_5xx_retried_then_succeeded(local_endpoint, fake_cred
     assert (record["status"], record["http_status"], record["body"]) == ("succeeded", 200, {"done": True})
 
 
-async def test_ac15_retry_after_http_date_honored_for_retry(local_endpoint, fake_credential, fake_time):
+async def test_retry_after_http_date_honored_for_retry(local_endpoint, fake_credential, fake_time):
     when = email.utils.formatdate(fake_time.wall + 7, usegmt=True)
     local_endpoint.script("/run", Reply(503, headers={"Retry-After": when}), Reply(200, json_body={"ok": 1}))
     executor = _make_executor(fake_time, url=local_endpoint.url("/run"))
@@ -696,7 +696,7 @@ async def test_ac15_retry_after_http_date_honored_for_retry(local_endpoint, fake
     assert len(local_endpoint.requests) == 2
 
 
-async def test_ac15_retry_after_capped_at_sixty_seconds(local_endpoint, fake_credential, fake_time):
+async def test_retry_after_capped_at_sixty_seconds(local_endpoint, fake_credential, fake_time):
     local_endpoint.script("/run", Reply(429, headers={"Retry-After": "120"}), Reply(200, json_body={"ok": 1}))
     executor = _make_executor(fake_time, url=local_endpoint.url("/run"))
 
@@ -755,7 +755,7 @@ def _ok_response() -> "module._Response":
     [aiohttp.ClientConnectionError(), aiohttp.ClientPayloadError(), asyncio.TimeoutError()],
     ids=["connection_error", "payload_error", "request_timeout"],
 )
-async def test_ac16_network_error_retried_then_succeeded(fake_credential, fake_time, error):
+async def test_network_error_retried_then_succeeded(fake_credential, fake_time, error):
     executor = _make_executor(fake_time)
     send = AsyncMock(side_effect=[error, _ok_response()])
     with patch.object(executor, "_send_once", send):
@@ -767,7 +767,7 @@ async def test_ac16_network_error_retried_then_succeeded(fake_credential, fake_t
     assert _record(content)["status"] == "succeeded"
 
 
-async def test_ac16_network_error_exhausted_gives_failed_result(fake_credential, fake_time):
+async def test_network_error_exhausted_gives_failed_result(fake_credential, fake_time):
     port = _closed_loopback_port()
     executor = _make_executor(fake_time, url=f"http://127.0.0.1:{port}/secret/path?token=abc", max_retries=1)
     content = _make_content({})
@@ -782,7 +782,7 @@ async def test_ac16_network_error_exhausted_gives_failed_result(fake_credential,
     assert fake_time.sleeps == [1]
 
 
-async def test_ac16_other_client_error_not_retried(fake_credential, fake_time):
+async def test_other_client_error_not_retried(fake_credential, fake_time):
     executor = _make_executor(fake_time)
     send = AsyncMock(side_effect=aiohttp.InvalidURL("https://example.test/secret"))
     with patch.object(executor, "_send_once", send):
@@ -813,7 +813,7 @@ async def test_edge_token_failure_gives_failed_result(local_endpoint, fake_crede
 
 
 @pytest.mark.parametrize("status", [400, 401, 403, 404])
-async def test_ac17_client_error_not_retried(local_endpoint, fake_credential, fake_time, status):
+async def test_client_error_not_retried(local_endpoint, fake_credential, fake_time, status):
     local_endpoint.script("/run", Reply(status, json_body={"error": f"code {status}"}))
     executor = _make_executor(fake_time, url=local_endpoint.url("/run"))
     content = _make_content({})
@@ -829,7 +829,7 @@ async def test_ac17_client_error_not_retried(local_endpoint, fake_credential, fa
     assert record["error"] == f"HTTP {status}"
 
 
-async def test_ac18_continue_on_error_writes_failed_result_and_batch_continues(local_endpoint, fake_credential, fake_time):
+async def test_continue_on_error_writes_failed_result_and_batch_continues(local_endpoint, fake_credential, fake_time):
     async def answer(seen: Seen) -> Reply:
         if seen.body and seen.body.get("mode") == "bad":
             return Reply(400, json_body={"error": "rejected"})
@@ -865,7 +865,7 @@ async def test_edge_unexpected_error_reports_type_only(fake_credential, fake_tim
     assert "secret" not in json.dumps(record)
 
 
-async def test_ac19_without_continue_on_error_raises(local_endpoint, fake_credential, fake_time):
+async def test_without_continue_on_error_raises(local_endpoint, fake_credential, fake_time):
     local_endpoint.script("/run", Reply(400, json_body={"error": "rejected"}))
     executor = _make_executor(
         fake_time, url=local_endpoint.url("/run"), continue_on_error=False, fail_pipeline_on_error=True
@@ -885,7 +885,7 @@ async def test_ac19_without_continue_on_error_raises(local_endpoint, fake_creden
     fake_credential.close.assert_awaited_once()
 
 
-async def test_ac28_item_time_budget_gives_failed_result(local_endpoint, fake_credential, fake_time):
+async def test_item_time_budget_gives_failed_result(local_endpoint, fake_credential, fake_time):
     local_endpoint.script("/run", Reply(503, json_body={"error": "unavailable"}))
     executor = _make_executor(
         fake_time,
@@ -911,7 +911,7 @@ async def test_ac28_item_time_budget_gives_failed_result(local_endpoint, fake_cr
     assert len(local_endpoint.requests) < 11  # retrying stopped before max_retries ran out
 
 
-async def test_ac28_budget_caps_every_wait_to_time_left(local_endpoint, fake_credential, fake_time):
+async def test_budget_caps_every_wait_to_time_left(local_endpoint, fake_credential, fake_time):
     local_endpoint.script("/run", Reply(429, headers={"Retry-After": "60"}))
     executor = _make_executor(fake_time, url=local_endpoint.url("/run"), timeout_secs=10, async_polling=False)
     content = _make_content({})
@@ -923,7 +923,7 @@ async def test_ac28_budget_caps_every_wait_to_time_left(local_endpoint, fake_cre
     assert len(local_endpoint.requests) == 1
 
 
-def test_ac28_worst_case_warning_logged(caplog):
+def test_worst_case_warning_logged(caplog):
     with caplog.at_level(logging.WARNING, logger="contentflow.executors.http_request_executor"):
         HttpRequestExecutor(id="http_test", settings=_settings(timeout_secs=60))
     messages = [r.getMessage() for r in caplog.records if r.name == "contentflow.executors.http_request_executor"]
@@ -939,10 +939,10 @@ def test_ac28_worst_case_warning_logged(caplog):
 
 
 # ---------------------------------------------------------------------------
-# Concurrency and resource lifetime details (FR-001, FR-014, D-06)
+# Concurrency and resource lifetime details
 # ---------------------------------------------------------------------------
 
-async def test_ac06_items_processed_concurrently_up_to_max_concurrent(local_endpoint, fake_credential, fake_time):
+async def test_items_processed_concurrently_up_to_max_concurrent(local_endpoint, fake_credential, fake_time):
     state = {"in_flight": 0, "peak": 0}
 
     async def answer(seen: Seen) -> Reply:
@@ -974,7 +974,7 @@ async def test_edge_direct_process_content_item_opens_and_closes_own_resources(l
     assert module._RESOURCES.get() is None
 
 
-async def test_ac23_concurrent_batches_use_separate_resources(local_endpoint, fake_credential, fake_time):
+async def test_concurrent_batches_use_separate_resources(local_endpoint, fake_credential, fake_time):
     executor = _make_executor(fake_time, url=local_endpoint.url("/run"))
     first = [_make_content({"n": 1}, "a")]
     second = [_make_content({"n": 2}, "b")]
@@ -994,7 +994,7 @@ async def test_edge_empty_batch_returns_empty_list_without_opening_resources(fak
     fake_credential.factory.assert_not_called()
 
 
-def test_ac28_default_configuration_logs_no_worst_case_warning(caplog):
+def test_default_configuration_logs_no_worst_case_warning(caplog):
     """Conductor decision: the default item timeout (720 s) fits the default worst case (about 630 s)."""
     with caplog.at_level(logging.WARNING, logger="contentflow.executors.http_request_executor"):
         executor = HttpRequestExecutor(id="http_test", settings=_settings())
@@ -1003,7 +1003,7 @@ def test_ac28_default_configuration_logs_no_worst_case_warning(caplog):
 
 
 # ---------------------------------------------------------------------------
-# Scenario 2 — follow long-running operations (T009)
+# Follow long-running operations
 # ---------------------------------------------------------------------------
 
 def _accepted(endpoint: LocalEndpoint, location: str = "/status/1", **headers) -> Reply:
@@ -1011,7 +1011,7 @@ def _accepted(endpoint: LocalEndpoint, location: str = "/status/1", **headers) -
     return Reply(202, headers={"Location": endpoint.url(location), **headers})
 
 
-async def test_ac09_202_location_polled_until_200_honoring_retry_after(local_endpoint, fake_credential, fake_time):
+async def test_202_location_polled_until_200_honoring_retry_after(local_endpoint, fake_credential, fake_time):
     local_endpoint.script("/run", _accepted(local_endpoint, "/status/1", **{"Retry-After": "2"}))
     local_endpoint.script(
         "/status/1",
@@ -1037,7 +1037,7 @@ async def test_ac09_202_location_polled_until_200_honoring_retry_after(local_end
     assert fake_credential.scopes == [(SCOPE,)]
 
 
-async def test_ac09_relative_location_resolved(local_endpoint, fake_credential, fake_time):
+async def test_relative_location_resolved(local_endpoint, fake_credential, fake_time):
     local_endpoint.script("/api/run", Reply(202, headers={"Location": "../status/7?x=1"}))
     local_endpoint.script("/status/7", Reply(200, json_body={"ok": 1}))
     executor = _make_executor(fake_time, url=local_endpoint.url("/api/run"))
@@ -1050,7 +1050,7 @@ async def test_ac09_relative_location_resolved(local_endpoint, fake_credential, 
     assert _record(content)["status"] == "succeeded"
 
 
-async def test_ac09_poll_202_without_location_keeps_previous_location(local_endpoint, fake_credential, fake_time):
+async def test_poll_202_without_location_keeps_previous_location(local_endpoint, fake_credential, fake_time):
     local_endpoint.script("/run", _accepted(local_endpoint, "/status/1"))
     local_endpoint.script("/status/1", _accepted(local_endpoint, "/status/2"))
     local_endpoint.script("/status/2", Reply(202), Reply(200, json_body={"final": True}))
@@ -1064,7 +1064,7 @@ async def test_ac09_poll_202_without_location_keeps_previous_location(local_endp
     assert (record["status"], record["body"]) == ("succeeded", {"final": True})
 
 
-async def test_ac09_relative_previous_location_kept_unchanged_when_poll_has_no_location(
+async def test_relative_previous_location_kept_unchanged_when_poll_has_no_location(
     local_endpoint, fake_credential, fake_time
 ):
     local_endpoint.script("/api/run", Reply(202, headers={"Location": "status/9"}))
@@ -1076,7 +1076,7 @@ async def test_ac09_relative_previous_location_kept_unchanged_when_poll_has_no_l
     assert local_endpoint.paths() == ["/api/run"] + ["/api/status/9"] * 3
 
 
-async def test_ac09_retry_after_http_date(local_endpoint, fake_credential, fake_time):
+async def test_retry_after_http_date(local_endpoint, fake_credential, fake_time):
     when = email.utils.formatdate(fake_time.wall + 5, usegmt=True)
     local_endpoint.script("/run", _accepted(local_endpoint, "/status/1", **{"Retry-After": when}))
     local_endpoint.script("/status/1", Reply(200, json_body={"ok": 1}))
@@ -1087,7 +1087,7 @@ async def test_ac09_retry_after_http_date(local_endpoint, fake_credential, fake_
     assert fake_time.sleeps == [5]
 
 
-async def test_ac09_response_path_applies_to_final_poll_answer(local_endpoint, fake_credential, fake_time):
+async def test_response_path_applies_to_final_poll_answer(local_endpoint, fake_credential, fake_time):
     local_endpoint.script("/run", _accepted(local_endpoint, "/status/1"))
     local_endpoint.script("/status/1", Reply(200, json_body={"outer": {"inner": "value"}}))
     executor = _make_executor(fake_time, url=local_endpoint.url("/run"), response_path="outer.inner")
@@ -1099,7 +1099,7 @@ async def test_ac09_response_path_applies_to_final_poll_answer(local_endpoint, f
 
 
 @pytest.mark.parametrize("status,expected_error", [(404, "HTTP 404"), (302, "redirect not followed (HTTP 302)")])
-async def test_ac09_final_non_success_poll_answer_gives_failed_result(
+async def test_final_non_success_poll_answer_gives_failed_result(
     local_endpoint, fake_credential, fake_time, status, expected_error
 ):
     local_endpoint.script("/run", _accepted(local_endpoint, "/status/1"))
@@ -1114,7 +1114,7 @@ async def test_ac09_final_non_success_poll_answer_gives_failed_result(
     assert local_endpoint.paths() == ["/run", "/status/1"]
 
 
-async def test_ac10_poll_interval_used_without_retry_after(local_endpoint, fake_credential, fake_time):
+async def test_poll_interval_used_without_retry_after(local_endpoint, fake_credential, fake_time):
     local_endpoint.script("/run", _accepted(local_endpoint, "/status/1"))
     local_endpoint.script("/status/1", Reply(202), Reply(200, json_body={"ok": 1}))
     executor = _make_executor(fake_time, url=local_endpoint.url("/run"), poll_interval_seconds=7)
@@ -1141,7 +1141,7 @@ async def test_edge_invalid_retry_after_falls_back_polling(local_endpoint, fake_
     assert _record(content)["status"] == "succeeded"
 
 
-async def test_ac11_polling_timeout_gives_failed_result(local_endpoint, fake_credential, fake_time):
+async def test_polling_timeout_gives_failed_result(local_endpoint, fake_credential, fake_time):
     local_endpoint.script("/run", _accepted(local_endpoint, "/status/1"))
     local_endpoint.script("/status/1", Reply(202))
     executor = _make_executor(
@@ -1159,7 +1159,7 @@ async def test_ac11_polling_timeout_gives_failed_result(local_endpoint, fake_cre
     assert local_endpoint.paths() == ["/run"] + ["/status/1"] * 3  # no request after the deadline
 
 
-async def test_ac11_retry_after_beyond_polling_limit_times_out(local_endpoint, fake_credential, fake_time):
+async def test_retry_after_beyond_polling_limit_times_out(local_endpoint, fake_credential, fake_time):
     local_endpoint.script("/run", _accepted(local_endpoint, "/status/1", **{"Retry-After": "120"}))
     executor = _make_executor(fake_time, url=local_endpoint.url("/run"), polling_timeout_seconds=10)
     content = _make_content({})
@@ -1173,7 +1173,7 @@ async def test_ac11_retry_after_beyond_polling_limit_times_out(local_endpoint, f
     assert record["error"].startswith("polling timed out")
 
 
-async def test_ac11_poll_retries_stop_at_polling_deadline(local_endpoint, fake_credential, fake_time):
+async def test_poll_retries_stop_at_polling_deadline(local_endpoint, fake_credential, fake_time):
     local_endpoint.script("/run", _accepted(local_endpoint, "/status/1", **{"Retry-After": "1"}))
     local_endpoint.script("/status/1", Reply(503, text="busy", headers={"Retry-After": "60"}))
     executor = _make_executor(fake_time, url=local_endpoint.url("/run"), polling_timeout_seconds=10, max_retries=3)
@@ -1207,7 +1207,7 @@ async def test_ac11_poll_retries_stop_at_polling_deadline(local_endpoint, fake_c
         "unparsable", "credentials_in_location", "internationalized_host_not_allowed",
     ],
 )
-async def test_ac12_location_rejected_without_request(
+async def test_location_rejected_without_request(
     local_endpoint, fake_credential, fake_time, location, allowed_hosts, expected_error
 ):
     location = location.replace("{port}", str(local_endpoint.server.port))
@@ -1224,7 +1224,7 @@ async def test_ac12_location_rejected_without_request(
     assert fake_time.sleeps == []
 
 
-async def test_ac12_new_location_while_polling_is_checked(local_endpoint, fake_credential, fake_time):
+async def test_new_location_while_polling_is_checked(local_endpoint, fake_credential, fake_time):
     local_endpoint.script("/run", _accepted(local_endpoint, "/status/1"))
     local_endpoint.script("/status/1", Reply(202, headers={"Location": "http://elsewhere.example.test/s"}))
     executor = _make_executor(fake_time, url=local_endpoint.url("/run"))
@@ -1236,7 +1236,7 @@ async def test_ac12_new_location_while_polling_is_checked(local_endpoint, fake_c
     assert _record(content)["error"] == "Location host 'elsewhere.example.test' is not allowed"
 
 
-async def test_ac12_location_on_allowed_host_is_polled(local_endpoint, fake_credential, fake_time):
+async def test_location_on_allowed_host_is_polled(local_endpoint, fake_credential, fake_time):
     port = local_endpoint.server.port
     local_endpoint.script("/run", Reply(202, headers={"Location": f"http://LocalHost:{port}/status/1"}))
     local_endpoint.script("/status/1", Reply(200, json_body={"ok": 1}))
@@ -1257,7 +1257,7 @@ async def test_ac12_location_on_allowed_host_is_polled(local_endpoint, fake_cred
     ],
     ids=["polling_disabled", "initial_202_without_location"],
 )
-async def test_ac13_202_without_polling_is_succeeded(local_endpoint, fake_credential, fake_time, overrides, reply):
+async def test_202_without_polling_is_succeeded(local_endpoint, fake_credential, fake_time, overrides, reply):
     local_endpoint.script("/run", reply)
     executor = _make_executor(fake_time, url=local_endpoint.url("/run"), **overrides)
     content = _make_content({})
@@ -1269,7 +1269,7 @@ async def test_ac13_202_without_polling_is_succeeded(local_endpoint, fake_creden
     assert (record["status"], record["http_status"], record["body"], record["error"]) == ("succeeded", 202, None, None)
 
 
-# --- AC-27 — signed status addresses are polled without authorization ---
+# --- Signed status addresses are polled without authorization ---
 
 _SIGNED_QUERY = "api-version=2016-06-01&sp=%2Ftriggers%2Fmanual&sig=abc%2Bdef%3D"
 
@@ -1284,7 +1284,7 @@ _SIGNED_QUERY = "api-version=2016-06-01&sp=%2Ftriggers%2Fmanual&sig=abc%2Bdef%3D
     ],
     ids=["managed_identity_sig", "managed_identity_SIG_uppercase", "encoded_signature_exact_query", "none_with_static_authorization"],
 )
-async def test_ac27_signed_location_polled_without_authorization(
+async def test_signed_location_polled_without_authorization(
     local_endpoint, fake_credential, fake_time, auth_type, headers, query
 ):
     local_endpoint.script("/run", _accepted(local_endpoint, f"/status/1?{query}"))
@@ -1315,7 +1315,7 @@ async def test_ac27_signed_location_polled_without_authorization(
     assert (record["status"], record["body"]) == ("succeeded", {"final": "answer"})
 
 
-async def test_ac27_signed_location_followed_by_poll_answer_failure(local_endpoint, fake_credential, fake_time):
+async def test_signed_location_followed_by_poll_answer_failure(local_endpoint, fake_credential, fake_time):
     local_endpoint.script("/run", _accepted(local_endpoint, "/status/1?sig=abc"))
     local_endpoint.script("/status/1", Reply(403, text="no"))
     executor = _make_executor(fake_time, url=local_endpoint.url("/run"))
@@ -1328,7 +1328,7 @@ async def test_ac27_signed_location_followed_by_poll_answer_failure(local_endpoi
     assert (record["status"], record["http_status"], record["error"]) == ("failed", 403, "HTTP 403")
 
 
-async def test_ac27_initial_url_with_sig_keeps_authentication(local_endpoint, fake_credential, fake_time):
+async def test_initial_url_with_sig_keeps_authentication(local_endpoint, fake_credential, fake_time):
     local_endpoint.script("/run", _accepted(local_endpoint, "/status/1"))
     local_endpoint.script("/status/1", Reply(200, json_body={"ok": 1}))
     executor = _make_executor(fake_time, url=local_endpoint.url("/run?sig=abc"))
@@ -1340,7 +1340,7 @@ async def test_ac27_initial_url_with_sig_keeps_authentication(local_endpoint, fa
     assert poll.headers["authorization"] == f"Bearer {TOKEN}"  # unsigned Location: authenticated again
 
 
-async def test_ac27_signed_then_unsigned_location_gets_token_again(local_endpoint, fake_credential, fake_time):
+async def test_signed_then_unsigned_location_gets_token_again(local_endpoint, fake_credential, fake_time):
     local_endpoint.script("/run", _accepted(local_endpoint, "/status/1?sig=abc"))
     local_endpoint.script("/status/1", _accepted(local_endpoint, "/status/2?api-version=1"))
     local_endpoint.script("/status/2", _accepted(local_endpoint, "/status/3?sig=def"), )
@@ -1355,9 +1355,9 @@ async def test_ac27_signed_then_unsigned_location_gets_token_again(local_endpoin
     assert len(fake_credential.scopes) == 1  # the cached token is reused
 
 
-# --- AC-28 — time budget while polling ---
+# --- Time budget while polling ---
 
-async def test_ac28_item_time_budget_during_polling_gives_failed_result(local_endpoint, fake_credential, fake_time):
+async def test_item_time_budget_during_polling_gives_failed_result(local_endpoint, fake_credential, fake_time):
     local_endpoint.script("/run", _accepted(local_endpoint, "/status/1"))
     local_endpoint.script("/status/1", Reply(202))
     executor = _make_executor(
@@ -1381,7 +1381,7 @@ async def test_ac28_item_time_budget_during_polling_gives_failed_result(local_en
 
 
 # ---------------------------------------------------------------------------
-# Scenario 4 — catalog entry (T011)
+# Catalog entry
 # ---------------------------------------------------------------------------
 
 CATALOG_DEFAULTS = {
@@ -1414,7 +1414,7 @@ CATALOG_DEFAULTS = {
 }
 
 
-def test_ac24_catalog_entry_registered():
+def test_catalog_entry_registered():
     from contentflow.executors.executor_registry import ExecutorRegistry
 
     registry = ExecutorRegistry.load_default_catalog()
@@ -1445,7 +1445,7 @@ def test_ac24_catalog_entry_registered():
     assert "idempotency" in described
 
 
-def test_ac24_catalog_defaults_create_the_executor_without_warning(caplog):
+def test_catalog_defaults_create_the_executor_without_warning(caplog):
     from contentflow.executors.executor_config import ExecutorInstanceConfig
     from contentflow.executors.executor_registry import ExecutorRegistry
 
@@ -1467,7 +1467,7 @@ def test_ac24_catalog_defaults_create_the_executor_without_warning(caplog):
     assert not [r for r in caplog.records if r.name == "contentflow.executors.http_request_executor"]
 
 
-def test_ac24_catalog_requires_the_url():
+def test_catalog_requires_the_url():
     from contentflow.executors.executor_registry import ExecutorRegistry
 
     config = ExecutorRegistry.load_default_catalog().get_executor_config("http_request")
@@ -1501,7 +1501,7 @@ async def test_http_output_fails_the_pipeline_when_the_call_fails(local_endpoint
 
 
 # ---------------------------------------------------------------------------
-# Cross-cutting — no secrets in logs or results (T014)
+# No secrets in logs or results
 # ---------------------------------------------------------------------------
 
 SECRET_HEADER = "secret-header-value"
@@ -1512,7 +1512,7 @@ SECRET_SIG = "secret-sig-value"
 ALL_SECRETS = (TOKEN, SECRET_HEADER, SECRET_BODY, SECRET_PATH, SECRET_QUERY, SECRET_SIG)
 
 
-async def test_ac21_logs_and_results_contain_no_secrets(local_endpoint, fake_credential, fake_time, caplog, monkeypatch):
+async def test_logs_and_results_contain_no_secrets(local_endpoint, fake_credential, fake_time, caplog, monkeypatch):
     monkeypatch.setenv("HTTP_TEST_SECRET_HEADER", SECRET_HEADER)
     caplog.set_level(logging.DEBUG)
     ep = local_endpoint
@@ -1607,10 +1607,10 @@ async def test_ac21_logs_and_results_contain_no_secrets(local_endpoint, fake_cre
 
 
 # ---------------------------------------------------------------------------
-# Fix run — pre-review findings M1, M2, L1, L2
+# Token time budget, credential failures, Retry-After limits, internationalized hosts
 # ---------------------------------------------------------------------------
 
-async def test_m1_slow_token_acquisition_near_budget_end_gives_failed_result(local_endpoint, fake_time, fake_credential):
+async def test_slow_token_acquisition_near_budget_end_gives_failed_result(local_endpoint, fake_time, fake_credential):
     """The token call is bounded by the item budget: the result is written before the item timeout."""
     fake_credential.delay = 5  # real seconds; the budget below is 1 second
     executor = HttpRequestExecutor(
@@ -1630,7 +1630,7 @@ async def test_m1_slow_token_acquisition_near_budget_end_gives_failed_result(loc
     fake_credential.close.assert_awaited_once()
 
 
-async def test_m1_token_lock_wait_is_bounded_by_the_budget(local_endpoint, fake_time, fake_credential):
+async def test_token_lock_wait_is_bounded_by_the_budget(local_endpoint, fake_time, fake_credential):
     """An item waiting for the token lock ends at the budget too, not after the first item's token call."""
     fake_credential.delay = 5
     executor = HttpRequestExecutor(
@@ -1648,7 +1648,7 @@ async def test_m1_token_lock_wait_is_bounded_by_the_budget(local_endpoint, fake_
     assert local_endpoint.requests == []
 
 
-async def test_m1_no_time_left_after_the_token_gives_failed_result_without_request(local_endpoint, fake_time, fake_credential):
+async def test_no_time_left_after_the_token_gives_failed_result_without_request(local_endpoint, fake_time, fake_credential):
     executor = _make_executor(fake_time, url=local_endpoint.url("/run"), timeout_secs=8, async_polling=False)  # 3 s
     fake_credential.on_get_token = lambda: setattr(fake_time, "now", fake_time.now + 10)  # the token call is slow
     content = _make_content({})
@@ -1661,7 +1661,7 @@ async def test_m1_no_time_left_after_the_token_gives_failed_result_without_reque
     assert record["error"] == "time budget exceeded after 10 s"
 
 
-async def test_m1_request_timeout_is_computed_after_the_token_is_acquired(local_endpoint, fake_time, fake_credential):
+async def test_request_timeout_is_computed_after_the_token_is_acquired(local_endpoint, fake_time, fake_credential):
     executor = _make_executor(fake_time, url=local_endpoint.url("/run"), timeout_secs=8, async_polling=False)  # 3 s
     fake_credential.on_get_token = lambda: setattr(fake_time, "now", fake_time.now + 2)  # 1 s of budget is left
     timeouts: List[float] = []
@@ -1679,7 +1679,7 @@ async def test_m1_request_timeout_is_computed_after_the_token_is_acquired(local_
     assert _record(content)["status"] == "succeeded"
 
 
-async def test_m1_token_timeout_before_the_deadline_is_a_token_failure(local_endpoint, fake_time, fake_credential):
+async def test_token_timeout_before_the_deadline_is_a_token_failure(local_endpoint, fake_time, fake_credential):
     """When the request timeout (not the budget) is the limit, the failure stays a token failure."""
     fake_credential.delay = 5
     executor = HttpRequestExecutor(
@@ -1704,7 +1704,7 @@ def _spy_session_close(counter: List[int]):
     return spy_close
 
 
-async def test_m2_credential_constructor_failure_gives_failed_results_and_closes_session(local_endpoint, fake_time):
+async def test_credential_constructor_failure_gives_failed_results_and_closes_session(local_endpoint, fake_time):
     closed: List[int] = []
     factory = MagicMock(side_effect=RuntimeError("secret-detail"))
     executor = _make_executor(fake_time, url=local_endpoint.url("/run"))
@@ -1724,7 +1724,7 @@ async def test_m2_credential_constructor_failure_gives_failed_results_and_closes
     assert module._RESOURCES.get() is None
 
 
-async def test_m2_credential_constructor_failure_raises_sanitized_error_without_continue(local_endpoint, fake_time):
+async def test_credential_constructor_failure_raises_sanitized_error_without_continue(local_endpoint, fake_time):
     closed: List[int] = []
     factory = MagicMock(side_effect=RuntimeError("secret-detail"))
     executor = _make_executor(
@@ -1742,7 +1742,7 @@ async def test_m2_credential_constructor_failure_raises_sanitized_error_without_
     assert module._RESOURCES.get() is None
 
 
-async def test_m2_auth_none_does_not_create_a_credential(local_endpoint, fake_time):
+async def test_auth_none_does_not_create_a_credential(local_endpoint, fake_time):
     factory = MagicMock(side_effect=RuntimeError("must not be called"))
     executor = _make_executor(fake_time, url=local_endpoint.url("/run"), auth_type="none", token_scope="")
     content = _make_content({})
@@ -1755,7 +1755,7 @@ async def test_m2_auth_none_does_not_create_a_credential(local_endpoint, fake_ti
 
 
 @pytest.mark.parametrize("huge", ["9" * 400, "9" * 5000], ids=["overflows_float", "exceeds_int_digit_limit"])
-async def test_l1_overlong_retry_after_digits_fall_back(local_endpoint, fake_credential, fake_time, huge):
+async def test_overlong_retry_after_digits_fall_back(local_endpoint, fake_credential, fake_time, huge):
     local_endpoint.script("/run", Reply(429, headers={"Retry-After": huge}), Reply(200, json_body={"ok": 1}))
     executor = _make_executor(fake_time, url=local_endpoint.url("/run"), retry_backoff_seconds=1)
     content = _make_content({})
@@ -1767,7 +1767,7 @@ async def test_l1_overlong_retry_after_digits_fall_back(local_endpoint, fake_cre
 
 
 @pytest.mark.parametrize("huge", ["9" * 400, "9" * 5000], ids=["overflows_float", "exceeds_int_digit_limit"])
-async def test_l1_overlong_retry_after_digits_fall_back_while_polling(local_endpoint, fake_credential, fake_time, huge):
+async def test_overlong_retry_after_digits_fall_back_while_polling(local_endpoint, fake_credential, fake_time, huge):
     local_endpoint.script("/run", _accepted(local_endpoint, "/status/1", **{"Retry-After": huge}))
     local_endpoint.script("/status/1", Reply(202, headers={"Retry-After": huge}), Reply(200, json_body={"ok": 1}))
     executor = _make_executor(fake_time, url=local_endpoint.url("/run"), poll_interval_seconds=4)
@@ -1779,7 +1779,7 @@ async def test_l1_overlong_retry_after_digits_fall_back_while_polling(local_endp
     assert _record(content)["status"] == "succeeded"
 
 
-def test_l1_extreme_http_date_retry_after_is_invalid(fake_time):
+def test_extreme_http_date_retry_after_is_invalid(fake_time):
     executor = _make_executor(fake_time)
 
     assert executor._parse_retry_after("Fri, 31 Dec 9999 23:59:59 GMT") is not None  # far future: valid, capped later
@@ -1806,7 +1806,7 @@ _ASCII_HOST = "xn--bcher-kva.example.test"
     ],
     ids=["punycode_location", "unicode_location", "uppercase_unicode_location_with_port", "scheme_relative_unicode"],
 )
-def test_l2_idna_hosts_are_compared_in_ascii_form(allowed, location):
+def test_idna_hosts_are_compared_in_ascii_form(allowed, location):
     executor = HttpRequestExecutor(id="http_test", settings=_settings(allowed_hosts=allowed))
 
     target = executor._resolve_location(URL_("https://example.test/run"), location)
@@ -1816,7 +1816,7 @@ def test_l2_idna_hosts_are_compared_in_ascii_form(allowed, location):
     assert target.raw_path == "/status/1"
 
 
-def test_l2_configured_url_host_in_unicode_matches_a_punycode_location():
+def test_configured_url_host_in_unicode_matches_a_punycode_location():
     executor = HttpRequestExecutor(id="http_test", settings=_settings(url=f"https://{_UNICODE_HOST}/run"))
 
     target = executor._resolve_location(URL_(f"https://{_UNICODE_HOST}/run"), f"https://{_ASCII_HOST}/status/1")
@@ -1824,7 +1824,7 @@ def test_l2_configured_url_host_in_unicode_matches_a_punycode_location():
     assert target.raw_host == _ASCII_HOST
 
 
-def test_l2_other_internationalized_host_is_rejected_by_its_ascii_name():
+def test_other_internationalized_host_is_rejected_by_its_ascii_name():
     executor = HttpRequestExecutor(id="http_test", settings=_settings(allowed_hosts=[_UNICODE_HOST]))
     other = "m\u00fcnchen.example.test"
 

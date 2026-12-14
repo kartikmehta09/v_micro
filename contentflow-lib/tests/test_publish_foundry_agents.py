@@ -1,7 +1,5 @@
 """Unit tests for infra/scripts/publish_foundry_agents.py.
 
-Work item: SPEC-20261116-mariofonteles-foundry-agent-executor.
-
 The script is loaded from its file (it is not part of the library package). The
 Azure AI Projects client and the credential are patched on the loaded module, so
 no test calls a real Azure or Foundry endpoint.
@@ -85,10 +83,10 @@ def _definitions_dir(tmp_path: Path, files: dict) -> Path:
 
 
 # ---------------------------------------------------------------------------
-# AC-16: dry run
+# Dry run
 # ---------------------------------------------------------------------------
 
-def test_ac16_dry_run_validates_without_service_calls(script, sdk, tmp_path, capsys):
+def test_dry_run_validates_without_service_calls(script, sdk, tmp_path, capsys):
     folder = _definitions_dir(
         tmp_path,
         {"b-summary.json": SUMMARY_JSON, "a-triage.yaml": TRIAGE_YAML, "c-notes.txt": "not a definition: {{"},
@@ -109,7 +107,7 @@ def test_ac16_dry_run_validates_without_service_calls(script, sdk, tmp_path, cap
     sdk.credential_class.assert_not_called()
 
 
-def test_ac16_dry_run_accepts_a_single_file_and_yml_extension(script, sdk, tmp_path, capsys):
+def test_dry_run_accepts_a_single_file_and_yml_extension(script, sdk, tmp_path, capsys):
     path = tmp_path / "triage.yml"
     path.write_text(TRIAGE_YAML, encoding="utf-8")
     assert script.main(["--definitions", str(path), "--dry-run"]) == 0
@@ -118,7 +116,7 @@ def test_ac16_dry_run_accepts_a_single_file_and_yml_extension(script, sdk, tmp_p
 
 
 # ---------------------------------------------------------------------------
-# AC-17: invalid definitions
+# Invalid definitions
 # ---------------------------------------------------------------------------
 
 def _without(definition: dict, key: str) -> dict:
@@ -172,7 +170,7 @@ _INVALID_DEFINITIONS = [
 
 @pytest.mark.parametrize("dry_run", [True, False], ids=["dry-run", "real-run"])
 @pytest.mark.parametrize("definition, reason", _INVALID_DEFINITIONS)
-def test_ac17_invalid_definitions_rejected(script, sdk, tmp_path, capsys, definition, reason, dry_run):
+def test_invalid_definitions_rejected(script, sdk, tmp_path, capsys, definition, reason, dry_run):
     folder = _definitions_dir(tmp_path, {"a-valid.yaml": TRIAGE_YAML, "b-invalid.json": definition})
     argv = ["--definitions", str(folder)] + (["--dry-run"] if dry_run else ["--project-endpoint", ENDPOINT])
 
@@ -189,7 +187,7 @@ def test_ac17_invalid_definitions_rejected(script, sdk, tmp_path, capsys, defini
     assert "published" not in captured.out
 
 
-def test_ac17_unparseable_and_missing_files_are_reported(script, sdk, tmp_path, capsys):
+def test_unparseable_and_missing_files_are_reported(script, sdk, tmp_path, capsys):
     folder = _definitions_dir(tmp_path, {"a-broken.yaml": "name: [unclosed", "b-broken.json": "{not json"})
     exit_code = script.main(["--definitions", str(folder), str(tmp_path / "missing.yaml"), "--dry-run"])
 
@@ -199,7 +197,7 @@ def test_ac17_unparseable_and_missing_files_are_reported(script, sdk, tmp_path, 
     sdk.client_class.assert_not_called()
 
 
-def test_ac17_every_invalid_file_is_reported_with_its_reason(script, sdk, tmp_path, capsys):
+def test_every_invalid_file_is_reported_with_its_reason(script, sdk, tmp_path, capsys):
     folder = _definitions_dir(
         tmp_path,
         {"a.json": _without(SUMMARY_JSON, "model"), "b.json": {**SUMMARY_JSON, "unexpected": True}},
@@ -210,14 +208,14 @@ def test_ac17_every_invalid_file_is_reported_with_its_reason(script, sdk, tmp_pa
     assert "b.json" in err and "unknown key 'unexpected'" in err
 
 
-def test_ac17_empty_folder_is_an_error(script, sdk, tmp_path, capsys):
+def test_empty_folder_is_an_error(script, sdk, tmp_path, capsys):
     folder = _definitions_dir(tmp_path, {"notes.txt": "nothing to publish"})
     assert script.main(["--definitions", str(folder), "--dry-run"]) == 1
     assert "no definition files" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("bad_schema", [{"$schema": ["not", "a", "uri"]}, {"$schema": 5}, {"$schema": {}}], ids=["list", "int", "dict"])
-def test_ac17_malformed_schema_dialect_is_reported_and_other_files_are_still_checked(script, sdk, tmp_path, capsys, bad_schema):
+def test_malformed_schema_dialect_is_reported_and_other_files_are_still_checked(script, sdk, tmp_path, capsys, bad_schema):
     """A non-string '$schema' fails inside the JSON schema library; it must be one invalid file, not a crash."""
     folder = _definitions_dir(
         tmp_path,
@@ -244,7 +242,7 @@ def test_ac17_malformed_schema_dialect_is_reported_and_other_files_are_still_che
     sdk.client_class.assert_not_called()
 
 
-def test_ac17_unexpected_validation_failure_is_reported_for_that_file_only(script, sdk, tmp_path, capsys, monkeypatch):
+def test_unexpected_validation_failure_is_reported_for_that_file_only(script, sdk, tmp_path, capsys, monkeypatch):
     folder = _definitions_dir(tmp_path, {"a.json": SUMMARY_JSON, "b.json": {**SUMMARY_JSON, "name": "other-agent"}})
     original = script.validate_definition
 
@@ -297,10 +295,10 @@ def test_definition_files_with_a_byte_order_mark_are_read(script, sdk, tmp_path,
 
 
 # ---------------------------------------------------------------------------
-# AC-18: real run
+# Real run
 # ---------------------------------------------------------------------------
 
-def test_ac18_publish_creates_one_version_per_file(script, sdk, tmp_path, capsys):
+def test_publish_creates_one_version_per_file(script, sdk, tmp_path, capsys):
     folder = _definitions_dir(tmp_path, {"a-triage.yaml": TRIAGE_YAML, "b-summary.json": SUMMARY_JSON})
 
     exit_code = script.main(["--definitions", str(folder), "--project-endpoint", ENDPOINT])
@@ -358,7 +356,7 @@ def test_ac18_publish_creates_one_version_per_file(script, sdk, tmp_path, capsys
     sdk.credential.close.assert_called_once()
 
 
-def test_ac18_service_error_stops_at_that_file(script, sdk, tmp_path, capsys):
+def test_service_error_stops_at_that_file(script, sdk, tmp_path, capsys):
     folder = _definitions_dir(
         tmp_path,
         {

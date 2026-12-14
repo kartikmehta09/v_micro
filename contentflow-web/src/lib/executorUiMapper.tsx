@@ -12,12 +12,13 @@ import {
   Shield, Key,
   ArrowRight,
   TextSearch, Map,
-  Repeat,
-  ShieldCheck
+  Repeat
 } from "lucide-react";
+import { ServiceBusInput, ServiceBusOutput } from "@/components/icons/serviceBusIcons";
 import type { ExecutorCatalogDefinition } from "@/types/components";
+import { FoundryAgent } from "@/components/icons/foundryAgentIcon";
 import { TableRow } from "@/components/ui/table";
-import { FoundryAgent, HttpOutput, HttpRequest, ServiceBusInput, ServiceBusOutput } from "@/components/icons/executorIcons";
+import { HttpOutput, HttpRequest } from "@/components/icons/httpIcons";
 
 /**
  * Extended executor type that includes UI metadata
@@ -41,6 +42,8 @@ const defaultUI = {
 const executorUIIconMap: Record<string, React.ReactNode> = {
   
   "download": <Download className="w-5 h-5" />,
+  "service-bus-input": <ServiceBusInput className="w-5 h-5" />,
+  "service-bus-output": <ServiceBusOutput className="w-5 h-5" />,
   "cloud": <Cloud className="w-5 h-5" />,
   "file-text": <FileText className="w-5 h-5" />,
   "file-spreadsheet": <FileSpreadsheet className="w-5 h-5" />,
@@ -49,6 +52,7 @@ const executorUIIconMap: Record<string, React.ReactNode> = {
   "split": <Split className="w-5 h-5" />,
   "table-rows-split": <TableRowsSplit className="w-5 h-5" />,
   "brain": <Brain className="w-5 h-5" />,
+  "foundry-agent": <FoundryAgent className="w-5 h-5" />,
   "square": <Square className="w-5 h-5" />,
   "tag": <Tag className="w-5 h-5" />,
   "smile": <Smile className="w-5 h-5" />,
@@ -56,6 +60,8 @@ const executorUIIconMap: Record<string, React.ReactNode> = {
   "shield": <Shield className="w-5 h-5" />,
   "key": <Key className="w-5 h-5" />,
   "globe": <Globe className="w-5 h-5" />,
+  "http-request": <HttpRequest className="w-5 h-5" />,
+  "http-output": <HttpOutput className="w-5 h-5" />,
   "languages": <Languages className="w-5 h-5" />,
   "forward": <ArrowRight className="w-5 h-5" />,
   "text-search": <TextSearch className="w-5 h-5" />,
@@ -65,12 +71,6 @@ const executorUIIconMap: Record<string, React.ReactNode> = {
   "link": <Link className="w-5 h-5" />,
   "combine": <Combine className="w-5 h-5" />,
   "repeat": <Repeat className="w-5 h-5" />,
-  "shield-check": <ShieldCheck className="w-5 h-5" />,
-  "service-bus-input": <ServiceBusInput className="w-5 h-5" />,
-  "service-bus-output": <ServiceBusOutput className="w-5 h-5" />,
-  "foundry-agent": <FoundryAgent className="w-5 h-5" />,
-  "http-request": <HttpRequest className="w-5 h-5" />,
-  "http-output": <HttpOutput className="w-5 h-5" />,
 };
 
 /**

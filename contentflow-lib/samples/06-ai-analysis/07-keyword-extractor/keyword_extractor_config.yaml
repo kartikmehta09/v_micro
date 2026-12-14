@@ -8,18 +8,17 @@ pipelines:
     executors:
       - id: keyword_extractor
         type: keyword_extractor # refers to the id in executor_catalog.yaml
-        debug_mode: true
         settings:
+          debug_mode: true
           max_concurrent: 2
           endpoint: "${AZURE_OPENAI_ENDPOINT}"
-          deployment_name: "gpt-4.1-mini"
+          deployment_name: "${AZURE_OPENAI_DEPLOYMENT_NAME}"
           credential_type: "default_azure_credential"
           max_keywords: 15
           keyword_type: "both"  # Options: "single_words", "phrases", "both"
           include_score: true
           extract_topics: true
           min_word_length: 3
-          context_aware: true
           ranking_method: "relevance"  # Options: "relevance", "frequency", "importance"
           input_field: "text"
           output_field: "keywords"
@@ -27,6 +26,7 @@ pipelines:
 
       - id: pass_through
         type: pass_through # refers to the id in executor_catalog.yaml
-        debug_mode: true
+        settings:
+          debug_mode: true
     
     execution_sequence: [keyword_extractor, pass_through]
