@@ -21,13 +21,18 @@ echo "Cosmos DB Endpoint: $COSMOS_ENDPOINT"
 echo "Deployment Mode: $DEPLOYMENT_MODE"
 echo "Container Registry: $ACR_NAME"
 
-echo "✓ Creating storage queue (if not exists)..."
-QUEUE_NAME="contentflow-execution-requests"
-az storage queue create \
-  --name "$QUEUE_NAME" \
-  --account-name "$STORAGE_ACCOUNT" \
-  --auth-mode login \
-  --only-show-errors || echo "Queue already exists or error creating queue"
+# Storage Queue creation disabled to avoid duplicate provisioning.
+# The queue 'contentflow-execution-requests' is already defined in
+# infra/bicep/modules/storage.bicep and deployed through main.bicep.
+# Bicep owns queue provisioning; this script handles App Configuration initialization.
+
+#echo "✓ Creating storage queue (if not exists)..."
+#QUEUE_NAME="contentflow-execution-requests"
+#az storage queue create \
+#  --name "$QUEUE_NAME" \
+#  --account-name "$STORAGE_ACCOUNT" \
+#  --auth-mode login \
+#  --only-show-errors || echo "Queue already exists or error creating queue"
 
 # Create App Configuration keys in AILZ mode
 # Why: ARM deployment service cannot access App Config with publicNetworkAccess: 'Disabled'
@@ -38,13 +43,17 @@ if [ "$DEPLOYMENT_MODE" = "ailz-integrated" ]; then
   
   APP_CONFIG_NAME=$(azd env get-value APP_CONFIG_NAME)
   COSMOS_DB_NAME=$(azd env get-value COSMOS_DB_NAME)
-  STORAGE_CONTAINER_NAME="docs"
+  # Must match docsContainerName in infra/bicep/main.bicep.
+  # Default Blob container created by the Storage Bicep module is "content".
+  #STORAGE_CONTAINER_NAME="docs"
+
+  STORAGE_CONTAINER_NAME="content"
   WORKER_FQDN=$(azd env get-value WORKER_ENDPOINT | sed 's|https://||')
   QUEUE_URL=$(azd env get-value STORAGE_QUEUE_URL)
   QUEUE_NAME=$(azd env get-value STORAGE_QUEUE_NAME)
   
   echo "  App Config Store: $APP_CONFIG_NAME"
-  echo "  Creating 30 keys..."
+  echo "  Creating 31 keys..."
   
   # Create keys using Azure CLI (accesses via private endpoint)
   # Common keys
@@ -86,14 +95,14 @@ if [ "$DEPLOYMENT_MODE" = "ailz-integrated" ]; then
   # Sentinel key (marks completion)
   az appconfig kv set --name "$APP_CONFIG_NAME" --key "sentinel" --value "1" --auth-mode login --yes --only-show-errors
   
-  echo "  ✓ Successfully created all 30 App Configuration keys"
+  echo "  ✓ Successfully created all 31 App Configuration keys"
   
   # Verify keys were created
-  KEY_COUNT=$(az appconfig kv list --name "$APP_CONFIG_NAME" --auth-mode login --query "length([])" -o tsv 2>/dev/null || echo "0")
+  KEY_COUNT=$(az appconfig kv list --name "$APP_CONFIG_NAME" --auth-mode login --query "length(@)" -o tsv 2>/dev/null || echo "0")
   echo "  ✓ Verification: $KEY_COUNT keys found in App Config Store"
   
-  if [ "$KEY_COUNT" -lt "30" ]; then
-    echo "  ⚠ Warning: Expected 30 keys, found $KEY_COUNT"
+  if [ "$KEY_COUNT" -lt "31" ]; then
+    echo "  ⚠ Warning: Expected 31 keys, found $KEY_COUNT"
     echo "  Some keys may not have been created successfully. Check Azure Portal."
   fi
 else

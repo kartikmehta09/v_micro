@@ -14,6 +14,15 @@
     "foundryLocation": {
       "value": "${AZURE_AI_FOUNDRY_LOCATION}"
     },
+    "existingFoundryAccountName": {
+      "value": "${EXISTING_FOUNDRY_ACCOUNT_NAME=}"
+    },
+    "existingFoundryProjectName": {
+      "value": "${EXISTING_FOUNDRY_PROJECT_NAME=}"
+    },
+    "existingFoundryProjectEndpoint": {
+      "value": "${EXISTING_FOUNDRY_PROJECT_ENDPOINT=}"
+    },
     "principalId": {
       "value": "${AZURE_PRINCIPAL_ID}"
     },

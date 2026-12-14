@@ -21,6 +21,18 @@ param location string = resourceGroup().location
 @description('Location for AI Foundry resources')
 param foundryLocation string
 
+// Existing Foundry resources for AILZ-integrated deployments.
+// These resources are managed by Swinerton and must not be recreated.
+
+@description('Existing Microsoft Foundry account name for AILZ-integrated mode')
+param existingFoundryAccountName string = ''
+
+@description('Existing Microsoft Foundry project name for AILZ-integrated mode')
+param existingFoundryProjectName string = ''
+
+@description('Existing Microsoft Foundry project endpoint for AILZ-integrated mode')
+param existingFoundryProjectEndpoint string = ''
+
 @description('ID of the user running the deployment')
 param principalId string = ''
 
@@ -136,6 +148,7 @@ var ailzValidation = isAILZIntegrated ? {
   acrPrivateDnsZoneRequired: !empty(existingAcrPrivateDnsZoneId) ?? fail('existingAcrPrivateDnsZoneId is required for ailz-integrated mode')
   containerAppsEnvPrivateDnsZoneRequired: !empty(existingContainerAppsEnvPrivateDnsZoneId) ?? fail('existingContainerAppsEnvPrivateDnsZoneId is required for ailz-integrated mode')
   queuePrivateDnsZoneRequired: !empty(existingQueuePrivateDnsZoneId) ?? fail('existingQueuePrivateDnsZoneId is required for ailz-integrated mode')
+  logAnalyticsRequired: !empty(existingLogAnalyticsWorkspaceId) ?? fail('existingLogAnalyticsWorkspaceId is required for ailz-integrated mode')
 } : {}
 
 // ========== VARIABLES ==========
@@ -234,8 +247,18 @@ var logAnalyticsWorkspaceId = !empty(existingLogAnalyticsWorkspaceId)
   ? existingLogAnalyticsWorkspaceId 
   : (shouldCreateLogAnalytics ? logAnalytics!.outputs.resourceId : '')
 
-// Use existing Application Insights if provided, otherwise create new (only in basic mode)
-var shouldCreateAppInsights = isBasic && empty(existingAppInsightsId)
+// Original behavior:
+// Application Insights was created only in basic mode.
+// In AILZ-integrated mode, no Application Insights was created
+// when an existing resource ID was not provided.
+
+// var shouldCreateAppInsights = isBasic && empty(existingAppInsightsId)
+
+// Updated behavior:
+// Create a ContentFlow-specific Application Insights resource when
+// no existing Application Insights ID is provided.
+// In AILZ-integrated mode, link it to the existing Log Analytics workspace.
+var shouldCreateAppInsights = empty(existingAppInsightsId)
 
 module appInsights 'modules/app-insights.bicep' = if (shouldCreateAppInsights) {
   name: 'appInsights-${resourceToken}'
@@ -638,7 +661,15 @@ module containerAppsEnvironment 'modules/container-apps-environment.bicep' = {
   params: {
     containerAppsEnvironmentName: containerAppsEnvironmentName
     logAnalyticsWorkspaceId: !empty(existingLogAnalyticsWorkspaceId) ? reference(existingLogAnalyticsWorkspaceId, '2021-12-01-preview').customerId : logAnalytics!.outputs.logAnalyticsWorkspaceId
-    logAnalyticsPrimarySharedKey: !empty(existingLogAnalyticsWorkspaceId) ? listKeys(existingLogAnalyticsWorkspaceId, '2021-12-01-preview').primarySharedKey : logAnalytics.outputs.primarySharedKey
+    // Original implementation retained for reference.
+    // This could access a conditional Log Analytics module when it is not deployed.
+    //logAnalyticsPrimarySharedKey: !empty(existingLogAnalyticsWorkspaceId) ? listKeys(existingLogAnalyticsWorkspaceId, '2021-12-01-preview').primarySharedKey : logAnalytics.outputs.primarySharedKey
+    // Updated: Access the Log Analytics module only when it exists.
+    // Reuse existing Log Analytics workspace key in AILZ mode.
+    // Otherwise, use the secure output from the workspace created in basic mode.
+    logAnalyticsPrimarySharedKey: !empty(existingLogAnalyticsWorkspaceId)
+      ? listKeys(existingLogAnalyticsWorkspaceId, '2021-12-01-preview').primarySharedKey
+      : logAnalytics.outputs.primarySharedKey
     userAssignedResourceIds: [userAssignedIdentity.outputs.resourceId]
     location: location
     enablePrivateEndpoint: isAILZIntegrated
@@ -650,7 +681,7 @@ module containerAppsEnvironment 'modules/container-apps-environment.bicep' = {
 }
 
 // ========== AI FOUNDRY HUB AND PROJECT ==========
-module aiFoundry 'modules/ai-foundry.bicep' = {
+module aiFoundry 'modules/ai-foundry.bicep' = if (isBasic){
   name: 'aiFoundry-${resourceToken}'
   params: {
     aiFoundryBaseName: substring('aif${resourceToken}', 0, 12)
@@ -690,6 +721,12 @@ module apiContainerApp 'modules/container-app.bicep' = {
         name: 'AZURE_CLIENT_ID'
         value: userAssignedIdentity.outputs.clientId
       }
+      // Existing Foundry project endpoint for AILZ-integrated deployments.
+      // Required by the Foundry Agent executor when configured in a pipeline.
+      {
+        name: 'FOUNDRY_PROJECT_ENDPOINT'
+        value: existingFoundryProjectEndpoint
+      }
     ], serviceBusEnvironmentVariables)
     tags: union(tags, { 'azd-service-name': 'api' })
   }
@@ -727,6 +764,12 @@ module workerContainerApp 'modules/container-app.bicep' = {
       {
         name: 'AZURE_CLIENT_ID'
         value: userAssignedIdentity.outputs.clientId
+      }
+      // Existing Foundry project endpoint for AILZ-integrated deployments.
+      // Used by the Foundry Agent executor when configured in a pipeline.
+      {
+        name: 'FOUNDRY_PROJECT_ENDPOINT'
+        value: existingFoundryProjectEndpoint
       }
     ], serviceBusEnvironmentVariables)
     tags: union(tags, { 'azd-service-name': 'worker' })
@@ -796,9 +839,28 @@ output MANAGED_IDENTITY_CLIENT_ID string = userAssignedIdentity.outputs.clientId
 output MANAGED_IDENTITY_PRINCIPAL_ID string = userAssignedIdentity.outputs.principalId
 
 // AI Foundry outputs
-output AZURE_AI_FOUNDRY_LOCATION string = aiFoundry.outputs.location
-output AI_PROJECT_NAME string = aiFoundry.outputs.aiProjectName
-output AI_SERVICES_NAME string = aiFoundry.outputs.aiServicesName
+// Original outputs retained for reference.
+// These assumed the Foundry module was deployed in all deployment modes.
+// In AILZ-integrated mode, we now reuse Swinerton's existing Foundry resources.
+//output AZURE_AI_FOUNDRY_LOCATION string = aiFoundry.outputs.location
+//output AI_PROJECT_NAME string = aiFoundry.outputs.aiProjectName
+//output AI_SERVICES_NAME string = aiFoundry.outputs.aiServicesName
+
+// Updated outputs:
+// Basic mode: Use values from the newly deployed Foundry module.
+// AILZ-integrated mode: Use values from the existing Foundry configuration.
+
+output AZURE_AI_FOUNDRY_LOCATION string = isBasic
+  ? aiFoundry!.outputs.location
+  : foundryLocation
+
+output AI_PROJECT_NAME string = isBasic
+  ? aiFoundry!.outputs.aiProjectName
+  : existingFoundryProjectName
+
+output AI_SERVICES_NAME string = isBasic
+  ? aiFoundry!.outputs.aiServicesName
+  : existingFoundryAccountName
 
 // Network outputs
 output VNET_RESOURCE_ID string = isAILZIntegrated ? existingVnetResourceId : ''
