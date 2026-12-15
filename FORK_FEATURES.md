@@ -106,8 +106,12 @@ The public fork [mariofonteles/contentflow-servicebus-foundryagent-http-connecto
 | `feature/http-request` | HTTP request step and `http_output`, the catalog-defaults test, its icons (4) |
 | `feature/template-renderer` | Template renderer without `defang` (5) |
 | `feature/event-triage-sample` | Sample 47 and the executor counts (7); stacked on the four branches above |
+| `fix/windows-deployment` | Not a feature: two upstream v0.2.0 defects that stop `azd up` from Windows (the Entra hook can't run `az.cmd`; without `.gitattributes` the web image gets a CRLF entrypoint script and never becomes healthy) |
+| `fix/dockerignore-venv` | Not a feature: keeps `contentflow-lib/.venv` (created by the library tests) out of the remote build context |
 
 Only the `defang` filter stays in this copy: it is specific to security notifications, and nothing in the shared features uses it.
+
+**Live test (2026-12-15).** This `main` was deployed from Windows to a test subscription: Bicep in basic mode with Service Bus (vault runs end to end, queue duplicate detection, duplicates settled by the idempotent intake, dead-lettering, sample 47 with the published agents) and Terraform in private mode without a hub (Premium namespace with a private endpoint and DNS record; a second plan shows no change). The test found the Terraform private-mode defect fixed on `feature/service-bus-connector` and the two upstream fixes above.
 
 ## Engineering conventions
 
@@ -129,7 +133,8 @@ Only the `defang` filter stays in this copy: it is specific to security notifica
 | The designer can't edit conditions | Conditions are shown, not edited, on the canvas | Edit them in the builder's YAML view |
 | `http_request` calls one fixed address per step | No per-item paths; query text needs a template helper step | Build filters and KQL in `template_renderer`; use a relay Logic App for per-message addresses |
 | `contentflow-lib/uv.lock` lags the new dependencies | `uv sync` doesn't install `azure-servicebus` (the other new dependencies are already in the lock through other packages) | Run `uv lock` in `contentflow-lib` from a network that reaches the PyPI file host; the images install from `requirements.txt` |
-| The Service Bus infrastructure on v0.2.0 (both providers, private mode) has not been deployed live yet | Validated by `bicep build` and `terraform validate` only | Deploy to a test environment before the customer environment |
+| Basic mode where Azure Policy turns public network access off on Cosmos DB, Storage or Key Vault (for example the MCAPS governance initiative) | The API and worker can't reach their data | Use private mode, or a resource-group exemption for those policies in test subscriptions |
+| Upstream v0.2.0 can't be deployed from Windows as is | `azd up` stops in the Entra hook, and the web app never becomes healthy | Fixed in this `main` (`fix/windows-deployment`); after pulling it, check out `contentflow-web/docker/15-contentflow-config.envsh` again so it has LF line endings |
 | Foundry service-side tools that get an error fail the whole agent response (HTTP 400) | `foundry_agent` fails the item | Prefer deterministic evidence in the pipeline |
 
 Open items with full detail are in `.github/.memory.md`.
