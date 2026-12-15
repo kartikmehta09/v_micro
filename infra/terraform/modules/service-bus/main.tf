@@ -111,9 +111,11 @@ resource "azurerm_servicebus_namespace" "this" {
   dynamic "network_rule_set" {
     for_each = var.public_network_access_enabled ? [] : [1]
     content {
-      default_action                = "Deny"
+      # With public access off, Azure ignores the default action and trusted services (it stores Allow and false);
+      # the same values here avoid a change on every plan, and azurerm rejects Deny without IP or VNet rules
+      default_action                = "Allow"
       public_network_access_enabled = false
-      trusted_services_allowed      = true
+      trusted_services_allowed      = false
     }
   }
 
