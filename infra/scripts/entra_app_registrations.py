@@ -24,8 +24,10 @@ Set ``ENTRA_SETUP=false`` to manage the registrations yourself; ``ENTRA_API_CLIE
 
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 from urllib.parse import quote
 
 SCOPE_ID = "191b280e-1fa6-48f1-a15d-c0f79b9ccbef"
@@ -43,6 +45,8 @@ APP_ROLES = [
      "All ContentFlow operations, including deletion."),
 ]
 LOCAL_REDIRECT_URIS = ["http://localhost:8080", "http://localhost:5173"]
+# On Windows the Azure CLI is az.cmd, which subprocess finds only by its full path (it looks for .exe files)
+AZ_CLI = shutil.which("az") or "az"
 
 
 def log(message: str) -> None:
@@ -50,7 +54,7 @@ def log(message: str) -> None:
 
 
 def az(*args: str):
-    result = subprocess.run(["az", *args, "-o", "json"], capture_output=True, text=True)
+    result = subprocess.run([AZ_CLI, *args, "-o", "json"], capture_output=True, text=True)
     if result.returncode != 0:
         raise RuntimeError(f"az {' '.join(args[:2])} failed: {result.stderr.strip()}")
     return json.loads(result.stdout) if result.stdout.strip() else None
@@ -59,9 +63,14 @@ def az(*args: str):
 def graph(method: str, path: str, body=None):
     args = ["rest", "--method", method, "--url", f"https://graph.microsoft.com/v1.0{path}",
             "--headers", "Content-Type=application/json"]
-    if body is not None:
-        args += ["--body", json.dumps(body)]
-    return az(*args)
+    if body is None:
+        return az(*args)
+    # Pass the body as a file: on Windows az.cmd runs under cmd.exe, which breaks quoted JSON arguments
+    with tempfile.TemporaryDirectory() as folder:
+        body_file = os.path.join(folder, "body.json")
+        with open(body_file, "w", encoding="utf-8") as handle:
+            json.dump(body, handle)
+        return az(*args, "--body", f"@{body_file}")
 
 
 def odata_filter(expression: str) -> str:
