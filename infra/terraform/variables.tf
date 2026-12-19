@@ -1,6 +1,36 @@
 # Input variables. azd fills them from the azd environment through main.tfvars.json (same azd variables as Bicep).
 
 # ========== ENVIRONMENT ==========
+
+variable "additional_tags" {
+  description = "Additional customer-specific tags applied to Terraform-created resources."
+  type        = map(string)
+  default     = {}
+}
+
+variable "resource_naming_mode" {
+  description = "Resource naming convention: default preserves accelerator names; swinerton applies WU3 ContentFlow DEV naming."
+  type        = string
+  default     = "default"
+
+  validation {
+    condition     = contains(["default", "swinerton"], var.resource_naming_mode)
+    error_message = "resource_naming_mode must be default or swinerton."
+  }
+}
+
+variable "naming_region_code" {
+  description = "Short region code used in customer resource names."
+  type        = string
+  default     = ""
+}
+
+variable "naming_environment_code" {
+  description = "Short environment code used in customer resource names."
+  type        = string
+  default     = ""
+}
+
 variable "environment_name" {
   description = "Name of the azd environment, used in resource names and tags"
   type        = string
@@ -19,6 +49,33 @@ variable "resource_group_name" {
 
 variable "foundry_location" {
   description = "Location for the AI Foundry account. Empty uses location."
+  type        = string
+  default     = ""
+}
+
+# Swinerton Optional reuse of existing Microsoft Foundry resources.
+# Empty values preserve the accelerator's original behavior.
+
+variable "existing_foundry_account_name" {
+  description = "Existing Foundry account name. Empty creates a new account."
+  type        = string
+  default     = ""
+}
+
+variable "existing_foundry_resource_group_name" {
+  description = "Resource group containing the existing Foundry account."
+  type        = string
+  default     = ""
+}
+
+variable "existing_foundry_project_name" {
+  description = "Existing Foundry project name."
+  type        = string
+  default     = ""
+}
+
+variable "existing_foundry_project_endpoint" {
+  description = "Existing Foundry project endpoint."
   type        = string
   default     = ""
 }

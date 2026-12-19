@@ -9,8 +9,32 @@
 
 data "azurerm_client_config" "current" {}
 
+# Read the existing Wave 1 Foundry account without managing it.
+data "azurerm_cognitive_account" "existing" {
+  count               = local.use_existing_foundry ? 1 : 0
+  name                = var.existing_foundry_account_name
+  resource_group_name = var.existing_foundry_resource_group_name
+}
+
 locals {
-  is_private        = var.deployment_mode == "private"
+  is_private           = var.deployment_mode == "private"
+  use_existing_foundry = var.existing_foundry_account_name != ""
+
+  # Shared Foundry references for existing and newly created accounts.
+  foundry_account_name = local.use_existing_foundry ? data.azurerm_cognitive_account.existing[0].name : module.ai_foundry[0].name
+  foundry_project_name = local.use_existing_foundry ? var.existing_foundry_project_name : module.ai_foundry[0].project_name
+  # Swinerton customization:
+  # Use existing Wave 1 Foundry endpoints when an existing account is configured.
+  # Otherwise, use the endpoints created by the original accelerator.
+
+  foundry_openai_endpoint = local.use_existing_foundry ? (
+    "https://${data.azurerm_cognitive_account.existing[0].custom_subdomain_name}.openai.azure.com/"
+  ) : module.ai_foundry[0].openai_endpoint
+
+  foundry_content_understanding_endpoint = local.use_existing_foundry ? (
+    "https://${data.azurerm_cognitive_account.existing[0].custom_subdomain_name}.services.ai.azure.com/"
+  ) : module.ai_foundry[0].content_understanding_endpoint
+
   is_full_profile   = var.deployment_profile == "full"
   needs_vnet        = local.is_private || var.enable_zone_redundancy
   create_hub        = local.is_private && var.hub_mode == "create"
@@ -26,7 +50,42 @@ locals {
   # Unique, stable suffix for globally unique resource names
   resource_token = substr(sha1("${data.azurerm_client_config.current.subscription_id}/${var.environment_name}/${var.location}"), 0, 13)
 
-  names = {
+
+  # Swinerton Customer-configurable naming components.
+  naming_region = lower(var.naming_region_code)
+  naming_env    = lower(var.naming_environment_code)
+
+  # Stable suffix for globally unique resource names.
+  naming_unique = substr(local.resource_token, 0, 6)
+
+  # Swinerton resource naming components.
+  swinerton_prefix = "${local.naming_region}-contentflow"
+  swinerton_suffix = local.naming_env
+  swinerton_unique = local.naming_unique
+
+
+  swinerton_names = {
+
+    identity      = "${local.swinerton_prefix}-id-${local.swinerton_suffix}"
+    web_identity  = "${local.swinerton_prefix}-web-id-${local.swinerton_suffix}"
+    log_analytics = "${local.swinerton_prefix}-log-${local.swinerton_suffix}"
+    app_insights  = "${local.swinerton_prefix}-appi-${local.swinerton_suffix}"
+    storage       = "${local.naming_region}cf${local.naming_env}st${local.swinerton_unique}"
+    cosmos        = "${local.swinerton_prefix}-cosmos-${local.swinerton_suffix}"
+    app_config    = "${local.swinerton_prefix}-appcs-${local.swinerton_suffix}"
+    registry      = "${local.naming_region}cf${local.naming_env}cr${local.swinerton_unique}"
+    key_vault     = "${local.naming_region}-cf-kv-${local.swinerton_suffix}-${local.swinerton_unique}"
+    ai_foundry    = "${local.swinerton_prefix}-aif-${local.swinerton_suffix}"
+    environment   = "${local.swinerton_prefix}-cae-${local.swinerton_suffix}"
+    api           = "${local.swinerton_prefix}-api-${local.swinerton_suffix}"
+    worker        = "${local.swinerton_prefix}-worker-${local.swinerton_suffix}"
+    web           = "${local.swinerton_prefix}-web-${local.swinerton_suffix}"
+    vnet          = "${local.swinerton_prefix}-vnet-${local.swinerton_suffix}"
+    hub_vnet      = "${local.swinerton_prefix}-hub-vnet-${local.swinerton_suffix}"
+    jumpbox       = "${local.naming_region}-cf-jump-${local.swinerton_suffix}"
+    service_bus   = "${local.swinerton_prefix}-sb-${local.swinerton_suffix}"
+  }
+  default_names = {
     resource_group = var.resource_group_name != "" ? var.resource_group_name : "rg-${var.environment_name}"
     identity       = "id-${local.resource_token}"
     web_identity   = "id-web-${local.resource_token}"
@@ -47,12 +106,19 @@ locals {
     jumpbox        = "vm-jump-${substr(local.resource_token, 0, 6)}"
     service_bus    = "sb-${local.resource_token}"
   }
+  names = merge(
+    local.default_names,
+    var.resource_naming_mode == "swinerton" ? local.swinerton_names : {}
+  )
 
-  tags = {
-    azd-env-name   = var.environment_name
-    application    = "contentflow"
-    deploymentMode = var.deployment_mode
-  }
+  tags = merge(
+    {
+      azd-env-name   = var.environment_name
+      application    = "contentflow"
+      deploymentMode = var.deployment_mode
+    },
+    var.additional_tags
+  )
 
   # Workload identity, plus the deploying user for data access during setup and troubleshooting
   workload_principal = { workload = azurerm_user_assigned_identity.workload.principal_id }
@@ -75,6 +141,16 @@ locals {
   # Service Bus: Premium in private mode (private endpoints are not available on Standard)
   service_bus_sku = var.service_bus_sku != "" ? var.service_bus_sku : (local.is_private ? "Premium" : "Standard")
 }
+
+# Resource group managed by Terraform.
+# Swinerton DEV:
+# - Name is supplied through RESOURCE_GROUP_NAME.
+# - Location is supplied through AZURE_LOCATION.
+# - Required customer tags are supplied through additional_tags.
+# - Terraform manages the resource group lifecycle.
+#
+# The manually created preparation resource group must be
+# removed before the first Terraform deployment.
 
 resource "azurerm_resource_group" "main" {
   name     = local.names.resource_group
@@ -188,6 +264,7 @@ module "container_registry" {
 
 # ========== AI FOUNDRY ==========
 module "ai_foundry" {
+  count                         = local.use_existing_foundry ? 0 : 1
   source                        = "./modules/ai-foundry"
   name                          = local.names.ai_foundry
   location                      = local.foundry_location

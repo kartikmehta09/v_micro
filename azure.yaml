@@ -11,8 +11,8 @@ metadata:
 #   path: infra/terraform
 # An azd environment keeps the provider it was first provisioned with; the preprovision hook stops a mismatch.
 infra:
-  provider: bicep
-  path: infra/bicep
+  provider: terraform
+  path: infra/terraform
   module: main
 
 # Service definitions

@@ -121,9 +121,9 @@ locals {
     APPLICATIONINSIGHTS_CONNECTION_STRING             = module.monitoring.app_insights_connection_string
     AZURE_CLIENT_ID                                   = azurerm_user_assigned_identity.workload.client_id
     AZURE_KEY_VAULT_URL                               = module.key_vault.vault_uri
-    AZURE_OPENAI_ENDPOINT                             = module.ai_foundry.openai_endpoint
+    AZURE_OPENAI_ENDPOINT                             = local.foundry_openai_endpoint
     AZURE_OPENAI_DEPLOYMENT_NAME                      = coalesce(var.ai_model_deployment_name, var.ai_model_name)
-    AZURE_CONTENT_UNDERSTANDING_ENDPOINT              = module.ai_foundry.content_understanding_endpoint
+    AZURE_CONTENT_UNDERSTANDING_ENDPOINT              = local.foundry_content_understanding_endpoint
     AZURE_CONTENT_UNDERSTANDING_COMPLETION_MODEL      = var.cu_completion_model_name
     AZURE_CONTENT_UNDERSTANDING_COMPLETION_DEPLOYMENT = coalesce(var.cu_completion_model_deployment_name, var.cu_completion_model_name)
     AZURE_CONTENT_UNDERSTANDING_EMBEDDING_MODEL       = var.cu_embedding_model_name

@@ -106,15 +106,15 @@ output "MANAGED_IDENTITY_PRINCIPAL_ID" {
 
 # AI Foundry
 output "AI_PROJECT_NAME" {
-  value = module.ai_foundry.project_name
+  value = local.foundry_project_name
 }
 
 output "AI_SERVICES_NAME" {
-  value = module.ai_foundry.name
+  value = local.foundry_account_name
 }
 
 output "AZURE_OPENAI_ENDPOINT" {
-  value = module.ai_foundry.openai_endpoint
+  value = local.foundry_openai_endpoint
 }
 
 output "AZURE_OPENAI_DEPLOYMENT_NAME" {
@@ -122,7 +122,7 @@ output "AZURE_OPENAI_DEPLOYMENT_NAME" {
 }
 
 output "AZURE_CONTENT_UNDERSTANDING_ENDPOINT" {
-  value = module.ai_foundry.content_understanding_endpoint
+  value = local.foundry_content_understanding_endpoint
 }
 
 output "AZURE_CONTENT_UNDERSTANDING_COMPLETION_DEPLOYMENT" {
